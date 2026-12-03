@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<index version="1" name="tonartstudio">
+  <category name="Mastering">
+    <reapack name="tonartstudio_DDP_Editor.lua" type="script" desc="tonartstudio DDP Editor">
+      <metadata>
+        <link rel="website">https://github.com/__OWNER__/__REPO__</link>
+      </metadata>
+      <version name="1.0.0" author="Christian / Tonart Studio" time="2026-12-03T19:50:36Z">
+        <changelog><![CDATA[Erste Version: Track-/Pausen-/CD-Ende-Marker mit CD-Frame-Raster, Listeneditor mit DDP-Metadaten und CD-Text-Prüfung, Ripple-Modus (Alt-K), Player mit Waveform, Labelcopy-Import (Claude), PQ-Sheet (Frames / gerundet), DDP-Export.]]></changelog>
+        <source main="main">https://github.com/__OWNER__/__REPO__/raw/main/Mastering/tonartstudio_DDP/tonartstudio_DDP_Editor.lua</source>
+        <source main="main" file="tonartstudio_DDP_AddPauseMarker.lua">https://github.com/__OWNER__/__REPO__/raw/main/Mastering/tonartstudio_DDP/tonartstudio_DDP_AddPauseMarker.lua</source>
+        <source main="main" file="tonartstudio_DDP_AddTrackMarker.lua">https://github.com/__OWNER__/__REPO__/raw/main/Mastering/tonartstudio_DDP/tonartstudio_DDP_AddTrackMarker.lua</source>
+        <source file="tonartstudio_DDP_RippleMode_Background.lua">https://github.com/__OWNER__/__REPO__/raw/main/Mastering/tonartstudio_DDP/tonartstudio_DDP_RippleMode_Background.lua</source>
+        <source main="main" file="tonartstudio_DDP_RippleMode_Toggle.lua">https://github.com/__OWNER__/__REPO__/raw/main/Mastering/tonartstudio_DDP/tonartstudio_DDP_RippleMode_Toggle.lua</source>
+        <source main="main" file="tonartstudio_DDP_SetCDEnd.lua">https://github.com/__OWNER__/__REPO__/raw/main/Mastering/tonartstudio_DDP/tonartstudio_DDP_SetCDEnd.lua</source>
+        <source main="main" file="tonartstudio_DDP_Shift_Dialog.lua">https://github.com/__OWNER__/__REPO__/raw/main/Mastering/tonartstudio_DDP/tonartstudio_DDP_Shift_Dialog.lua</source>
+        <source main="main" file="tonartstudio_DDP_Shift_minus_1_Frame.lua">https://github.com/__OWNER__/__REPO__/raw/main/Mastering/tonartstudio_DDP/tonartstudio_DDP_Shift_minus_1_Frame.lua</source>
+        <source main="main" file="tonartstudio_DDP_Shift_minus_1_Sekunde.lua">https://github.com/__OWNER__/__REPO__/raw/main/Mastering/tonartstudio_DDP/tonartstudio_DDP_Shift_minus_1_Sekunde.lua</source>
+        <source main="main" file="tonartstudio_DDP_Shift_plus_1_Frame.lua">https://github.com/__OWNER__/__REPO__/raw/main/Mastering/tonartstudio_DDP/tonartstudio_DDP_Shift_plus_1_Frame.lua</source>
+        <source main="main" file="tonartstudio_DDP_Shift_plus_1_Sekunde.lua">https://github.com/__OWNER__/__REPO__/raw/main/Mastering/tonartstudio_DDP/tonartstudio_DDP_Shift_plus_1_Sekunde.lua</source>
+        <source main="main" file="tonartstudio_DDP_SnapAllMarkers.lua">https://github.com/__OWNER__/__REPO__/raw/main/Mastering/tonartstudio_DDP/tonartstudio_DDP_SnapAllMarkers.lua</source>
+        <source file="tonartstudio_DDP_import.lua">https://github.com/__OWNER__/__REPO__/raw/main/Mastering/tonartstudio_DDP/tonartstudio_DDP_import.lua</source>
+        <source file="tonartstudio_DDP_lib.lua">https://github.com/__OWNER__/__REPO__/raw/main/Mastering/tonartstudio_DDP/tonartstudio_DDP_lib.lua</source>
+        <source file="tonartstudio_DDP_pq.lua">https://github.com/__OWNER__/__REPO__/raw/main/Mastering/tonartstudio_DDP/tonartstudio_DDP_pq.lua</source>
+      </version>
+    </reapack>
+  </category>
+</index>
