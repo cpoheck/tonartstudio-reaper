@@ -1,0 +1,8 @@
+#!/bin/sh
+# Fake Claude Code: liest stdin (Labelcopy), prueft Argumente, gibt JSON-Wrapper zurueck
+input=$(cat)
+case "$*" in *"--output-format json"*) ;; *) echo "missing json flag" >&2; exit 3;; esac
+echo "$input" | grep -q "FIX AND FOLKSY" || { echo "no input" >&2; exit 4; }
+cat <<'JSON'
+{"type":"result","is_error":false,"result":"```json\n{\"album\":{\"title\":\"Round Midnight plays the Music of Andreas Orwat\",\"artist\":null,\"genre\":null,\"ean\":[{\"value\":\"4170000256953\",\"kind\":\"CD\"},{\"value\":\"4170000256977\",\"kind\":\"digital\"},{\"value\":\"4170000256960\",\"kind\":\"vinyl\"}]},\"tracks\":[{\"n\":1,\"title\":\"FIX AND FOLKSY\",\"title_suggestion\":null,\"artist\":\"Round Midnight - Andreas Orwat\",\"isrc\":\"DE1RF2500001\",\"duration\":null,\"composer\":\"Andreas Orwat\"},{\"n\":2,\"title\":\"BIG BANG BLUES\",\"title_suggestion\":null,\"artist\":\"Round Midnight - Andreas Orwat\",\"isrc\":\"DE1RF2500002\",\"duration\":\"01:40\",\"composer\":null},{\"n\":3,\"title\":\"HERRSCHERIN UEBER DIE 7 LEGUANE \",\"title_suggestion\":\"HERRSCHERIN \\u00dcBER DIE 7 LEGUANE\",\"artist\":\"Round Midnight - Andreas Orwat\",\"isrc\":\"DE1RF2500007\",\"duration\":null,\"composer\":null}],\"notes\":[\"Vinyl-Liste ignoriert.\"]}\n```"}
+JSON

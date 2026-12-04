@@ -8,10 +8,10 @@ pkg = os.path.join(root, "Mastering", "tonartstudio_DDP")
 version = sys.argv[1] if len(sys.argv) > 1 else "1.0.0"
 changelog = sys.argv[2] if len(sys.argv) > 2 else "Erste Version"
 MAIN = "tonartstudio_DDP_Editor.lua"
-HELPERS = {"tonartstudio_DDP_lib.lua", "tonartstudio_DDP_import.lua", "tonartstudio_DDP_pq.lua",
+HELPERS = {"tonartstudio_DDP_lib.lua", "tonartstudio_DDP_ddpwrite.lua", "tonartstudio_DDP_overs.py", "tonartstudio_DDP_export.lua", "tonartstudio_DDP_import.lua", "tonartstudio_DDP_pq.lua", "tonartstudio_DDP_mix.lua", "tonartstudio_DDP_check.lua", "tonartstudio_DDP_audiocheck.py",
            "tonartstudio_DDP_RippleMode_Background.lua"}
 base = "https://github.com/__OWNER__/__REPO__/raw/main/Mastering/tonartstudio_DDP/"
-files = sorted(f for f in os.listdir(pkg) if f.endswith(".lua"))
+files = sorted(f for f in os.listdir(pkg) if f.endswith(".lua") or f.endswith(".py"))
 now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 src = []
 for f in [MAIN] + [f for f in files if f != MAIN]:

@@ -1,5 +1,4 @@
 -- @noindex
--- Teil des Pakets "tonartstudio DDP Editor" 1.0.0 (Christian / Tonart Studio)
 -- tonartstudio_DDP_RippleMode_Background.lua
 -- Laeuft im Hintergrund. Wird vom Skript "tonartstudio_DDP_RippleMode_Toggle.lua" gestartet und beendet.
 --

@@ -1,5 +1,4 @@
 -- @noindex
--- Teil des Pakets "tonartstudio DDP Editor" 1.0.0 (Christian / Tonart Studio)
 -- tonartstudio_DDP_pq.lua
 -- PQ-Sheet fuer das Presswerk: als HTML (im Browser als PDF druckbar) und als Text.
 -- Zeiten sind absolute Disc-Zeiten in mm:ss:ff (75 Frames/s); Projektzeit 0 = Disc-Zeit 00:00:00.

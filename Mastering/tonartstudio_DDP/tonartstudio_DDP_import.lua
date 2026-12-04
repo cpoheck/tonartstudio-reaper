@@ -1,5 +1,4 @@
 -- @noindex
--- Teil des Pakets "tonartstudio DDP Editor" 1.0.0 (Christian / Tonart Studio)
 -- tonartstudio_DDP_import.lua
 -- Labelcopy-Import: Analyse per Claude Code (claude -p, nutzt das Claude-Abo) oder per
 -- Kopieren/Einfuegen ueber den Claude-Chat. Danach Pruefung, Vorschau und Uebernahme.
@@ -121,7 +120,7 @@ M.PROMPT = [[You extract metadata for an audio CD (DDP master) from a label copy
 
 Return ONLY one JSON object - no explanation, no markdown, no code fences - with exactly this structure:
 {"album":{"title":string|null,"artist":string|null,"genre":string|null,"ean":[{"value":string,"kind":"CD"|"digital"|"vinyl"|"unknown"}]},
- "tracks":[{"n":number,"title":string,"title_suggestion":string|null,"artist":string|null,"isrc":string|null,"duration":string|null,"composer":string|null}],
+ "tracks":[{"n":number,"title":string,"title_suggestion":string|null,"artist":string|null,"isrc":string|null,"duration":string|null,"composer":string|null,"file":string|null}],
  "notes":[string]}
 
 Rules:
@@ -134,12 +133,19 @@ Rules:
 - genre: only if a genre is explicitly stated, otherwise null.
 - duration: as written (e.g. "05:08" or "05:08:00").
 - composer: composer name(s) of that track as written; null if not given.
+- file: only if a list of MIX FILES is given below the label copy: the exact file name (copied character by character from that list) that contains the mix of this track, otherwise null. If several files belong to the same track, choose the newest: highest revision/version (R03 > R02, V3 > V2), then the newest date in the name (YYYYMMDD / YYMMDD). Never assign one file to two tracks.
 - notes: at most 5 short notes IN GERMAN about ambiguities or things the user should check.
 
 Do not use any tools. Answer with the JSON object only.]]
 
-function M.full_prompt(text)
-  return M.PROMPT .. "\n\n----- LABELCOPY -----\n" .. text .. "\n----- ENDE -----\n"
+local function files_block(files)
+  if not files or #files == 0 then return "" end
+  return "\n----- MIX FILES -----\n" .. table.concat(files, "\n") .. "\n----- END MIX FILES -----\n"
+end
+M.files_block = files_block
+
+function M.full_prompt(text, files)
+  return M.PROMPT .. "\n\n----- LABELCOPY -----\n" .. text .. "\n----- ENDE -----\n" .. files_block(files)
 end
 
 ----------------------------------------------------------------------
@@ -188,10 +194,10 @@ function M.find_claude(custom)
 end
 
 -- Startet die Analyse im Hintergrund. Liefert true | nil, meldung
-function M.start(claude, text)
+function M.start(claude, text, files)
   ensure_tmp()
   for _, f in ipairs({ "out.json", "err.txt", "done.txt" }) do os.remove(M.TMP .. "/" .. f) end
-  if not write_file(M.TMP .. "/input.txt", text) then return nil, "Konnte Temp-Datei nicht schreiben." end
+  if not write_file(M.TMP .. "/input.txt", text .. "\n" .. files_block(files)) then return nil, "Konnte Temp-Datei nicht schreiben." end
   write_file(M.TMP .. "/prompt.txt", M.PROMPT)
   local script = PATHS
     .. "cd " .. sh_quote(M.TMP) .. " || exit 1\n"
@@ -267,7 +273,7 @@ function M.normalize(res)
       r.tracks[#r.tracks + 1] = {
         title = title, suggestion = sugg, use_sugg = sugg ~= nil,
         artist = trim(t.artist), isrc = isrc, isrc_ok = isrc and lib.isrc_ok(isrc) or false,
-        duration = trim(t.duration), composer = trim(t.composer),
+        duration = trim(t.duration), composer = trim(t.composer), file = trim(t.file),
       }
     end
   end

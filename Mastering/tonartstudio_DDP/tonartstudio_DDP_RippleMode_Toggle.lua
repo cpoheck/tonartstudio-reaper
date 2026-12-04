@@ -1,5 +1,4 @@
 -- @noindex
--- Teil des Pakets "tonartstudio DDP Editor" 1.0.0 (Christian / Tonart Studio)
 -- tonartstudio_DDP_RippleMode_Toggle.lua
 -- Schaltet den Ripple-Modus ("Folgende mitnehmen", Alt-K-Ersatz) ein und aus.
 -- Dieses Skript dem Tastenkuerzel / Toolbar-Button zuweisen.

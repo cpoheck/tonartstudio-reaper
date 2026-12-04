@@ -1,5 +1,4 @@
 -- @noindex
--- Teil des Pakets "tonartstudio DDP Editor" 1.0.0 (Christian / Tonart Studio)
 -- tonartstudio_DDP_Editor.lua
 -- Listeneditor fuer Track-/Pausenmarker und DDP-Metadaten (ReaImGui).
 -- Benoetigt: ReaImGui. Fuer das automatische CD-Frame-Raster zusaetzlich js_ReaScriptAPI.
@@ -8,12 +7,36 @@ local dir = debug.getinfo(1, "S").source:match("^@(.*[/\\])") or ""
 local lib = dofile(dir .. "tonartstudio_DDP_lib.lua")
 local imp = dofile(dir .. "tonartstudio_DDP_import.lua")
 imp.init(lib)
+local mix = dofile(dir .. "tonartstudio_DDP_mix.lua")
+mix.init(lib)
+local chk = dofile(dir .. "tonartstudio_DDP_check.lua")
+chk.init(lib, imp.decode, dir)
 local pq = dofile(dir .. "tonartstudio_DDP_pq.lua")
 pq.init(lib)
+local ex = dofile(dir .. "tonartstudio_DDP_export.lua")
+ex.init(lib, pq, dir)
 
 if not reaper.ImGui_CreateContext then
   reaper.ShowMessageBox("ReaImGui fehlt (ReaPack: ReaImGui installieren).", "tonartstudio DDP", 0)
   return
+end
+
+-- Erneuter Aufruf (Menü, Toolbar, Shortcut) schließt den Editor wieder, statt dass REAPER
+-- nachfragt, ob eine zweite Instanz starten soll. Toolbar-Button/Menüpunkt zeigen den Zustand.
+do
+  local _, _, sec, cmd = reaper.get_action_context()
+  if reaper.set_action_options then reaper.set_action_options(1 | 4) end -- 1 = bei erneutem Start beenden, 4 = Toggle an
+  if sec and cmd and cmd > 0 then
+    reaper.SetToggleCommandState(sec, cmd, 1)
+    reaper.RefreshToolbar2(sec, cmd)
+  end
+  reaper.atexit(function()
+    if reaper.set_action_options then reaper.set_action_options(8) end -- Toggle aus
+    if sec and cmd and cmd > 0 then
+      reaper.SetToggleCommandState(sec, cmd, 0)
+      reaper.RefreshToolbar2(sec, cmd)
+    end
+  end)
 end
 
 -- Schriftgroesse der Oberflaeche. Groesser = alles groesser (Standard von ImGui: 13).
@@ -22,6 +45,11 @@ local UI_FONT_SIZE = 14
 local ctx = reaper.ImGui_CreateContext("tonartstudio DDP Editor")
 local EXT = "TonartDDP"
 local IM, ic_doc   -- Labelcopy-Import (weiter unten definiert)
+local AM           -- Auto CD-Marker (weiter unten definiert)
+local AC           -- Audio-Pruefung (weiter unten definiert)
+local EX           -- Export-Fenster (weiter unten definiert)
+local mix_names    -- weiter unten definiert
+local import_mixes -- weiter unten definiert
 
 local edit = {}
 local status, status_t, status_col = "", 0, nil
@@ -426,7 +454,7 @@ local function validate(d)
   end
   local sr = reaper.GetSetProjectInfo(0, "PROJECT_SRATE", 0, false)
   if sr and sr > 0 and math.abs(sr - 44100) > 0.5 then
-    gadd(string.format("Projekt läuft mit %d Hz - der DDP-Export wandelt auf 44,1 kHz (Resampling-Qualität im Renderdialog).", math.floor(sr + 0.5)), "info")
+    gadd(string.format("Projekt läuft mit %d Hz - der Export wandelt mit SoX auf 44,1 kHz / 16 Bit (rate -v -s, TPDF-Dither).", math.floor(sr + 0.5)), "info")
   end
   return global
 end
@@ -448,6 +476,7 @@ local function make_pq(open_it)
   say("PQ-Sheet gespeichert: " .. table.concat(files, "  |  "), GREEN)
 end
 
+-- Prüft, rundet, setzt den Albummarker vor CD-Ende und öffnet das Export-Fenster
 local function export_ddp(d, global)
   reaper.OnStopButton()
   local errs = {}
@@ -462,29 +491,19 @@ local function export_ddp(d, global)
     for i = 1, math.min(#errs, 15) do shown[i] = errs[i] end
     if #errs > 15 then shown[#shown + 1] = "... und " .. (#errs - 15) .. " weitere" end
     local r = reaper.ShowMessageBox("Es gibt Fehler:\n\n" .. table.concat(shown, "\n")
-      .. "\n\nTrotzdem den Renderdialog öffnen?", "tonartstudio DDP", 4)
+      .. "\n\nTrotzdem exportieren?", "tonartstudio DDP", 4)
     if r ~= 6 then return end
   end
   lib.snap_all()
   local dd = lib.read()
-  local endpos, has_end = lib.cd_end(dd)
+  local endpos = lib.cd_end(dd)
   -- Albummarker muss innerhalb des exportierten Bereichs liegen
   if dd.album and dd.album.pos > endpos - 0.5 / lib.FPS then
     lib.undo_block("tonartstudio DDP: Albummarker vor CD-Ende", function()
       reaper.SetProjectMarker3(0, dd.album.idx, false, endpos - 1 / lib.FPS, 0, lib.build(dd.album), dd.album.color)
     end)
   end
-  if has_end then
-    reaper.GetSetProjectInfo(0, "RENDER_BOUNDSFLAG", 0, true)  -- eigene Grenzen
-    reaper.GetSetProjectInfo(0, "RENDER_STARTPOS", 0, true)
-    reaper.GetSetProjectInfo(0, "RENDER_ENDPOS", endpos, true)
-  else
-    reaper.GetSetProjectInfo(0, "RENDER_BOUNDSFLAG", 1, true)  -- ganzes Projekt
-  end
-  reaper.GetSetProjectInfo(0, "RENDER_TAILFLAG", 0, true)      -- kein Nachlauf ueber das Ende
-  reaper.GetSetProjectInfo(0, "RENDER_SRATE", 44100, true)
-  reaper.Main_OnCommand(40015, 0) -- File: Render project to disk...
-  if pq_auto then make_pq(false) end
+  EX.open = true
 end
 
 ----------------------------------------------------------------------
@@ -779,11 +798,17 @@ local function draw_header(d, global)
     say(ok and "CD-Ende gesetzt." or msg, not ok and RED or nil)
   end
   if reaper.ImGui_IsItemHovered(ctx) then reaper.ImGui_SetTooltip(ctx, "CD-Ende am Cursor setzen bzw. dorthin verschieben") end
+  reaper.ImGui_SameLine(ctx)
+  if icon_text_button("auto", "Auto-Marker", ic_flag, { 200, 120, 40 }) then AM.open = true end
+  if reaper.ImGui_IsItemHovered(ctx) then reaper.ImGui_SetTooltip(ctx, "Track-/Pausenmarker und CD-Ende automatisch aus den Items erzeugen (wie Auto CD-Marker in Samplitude)") end
   reaper.ImGui_SameLine(ctx, 0, 20 * SC)
   if icon_text_button("import", "Labelcopy", ic_doc, { 84, 98, 124 }) then IM.open = true end
   if reaper.ImGui_IsItemHovered(ctx) then reaper.ImGui_SetTooltip(ctx, "Metadaten aus einer eingefügten Labelcopy übernehmen") end
+  reaper.ImGui_SameLine(ctx)
+  if icon_text_button("check", "Audio prüfen", ic_pre, { 196, 150, 30 }) then AC.open = true end
+  if reaper.ImGui_IsItemHovered(ctx) then reaper.ImGui_SetTooltip(ctx, "Mixe auf Spur 1 auf Knackser, Dropouts, digitale Stille, Clipping und harte Schnitte prüfen") end
 
-  local label = "DDP exportieren"
+  local label = "Exportieren"
   local bw = reaper.ImGui_CalcTextSize(ctx, label) + 42 * SC
        + reaper.ImGui_CalcTextSize(ctx, "PQ-Sheet") + 42 * SC + 8 * SC
   reaper.ImGui_SameLine(ctx)
@@ -1216,6 +1241,15 @@ local function draw_problems(d, global)
   local p1 = d.tracks[1] and d.tracks[1].pause
   if #d.tracks > 0 and (p1 == nil or p1.pos > 0.5 / lib.FPS) then lead_bad = true end
   local no_end = (#d.tracks > 0 and not d.cdend)
+  local nover = ex.count_over_markers()
+  local nchk = #chk.list() - nover
+  if nchk > 0 or nover > 0 then global = { table.unpack(global) } end
+  if nchk > 0 then
+    table.insert(global, 1, { string.format("%d offene Prüfmarker aus der Audio-Prüfung (Fenster „Audio prüfen“).", nchk), "warn" })
+  end
+  if nover > 0 then
+    table.insert(global, 1, { string.format("%d Over-Marker vom letzten Export (Intersample-Overs nach SRC, rot) - anhören und dann löschen.", nover), "warn" })
+  end
 
   if #global == 0 and not (off_grid or lead_bad or typo or no_end) then
     if #d.tracks > 0 then
@@ -1245,12 +1279,20 @@ local function draw_problems(d, global)
   if typo and btn("Typografische Zeichen ersetzen") then
     say(lib.fix_typo_all() .. " Feld(er) bereinigt.")
   end
+  if nover > 0 and btn("Alle Over-Marker löschen") then
+    say(ex.clear_over_markers() .. " Over-Marker gelöscht.")
+  end
 end
 
 ----------------------------------------------------------------------
 -- Labelcopy-Import (eigenes Fenster)
 ----------------------------------------------------------------------
 IM = {
+  mix_gap = tonumber(reaper.GetExtState(EXT, "mix_gap")) or 2,
+  part_on = reaper.GetExtState(EXT, "part_on") ~= "0",
+  part_gap = tonumber(reaper.GetExtState(EXT, "part_gap")) or 30,
+  job = nil,
+  mix_on = true, mix_files = nil, mix_dir_loaded = nil, mixres = nil, mixkey = nil, nolc = nil,
   open = false, text = "", status = "", status_col = nil,
   running = false, started = 0, result = nil,
   choice = { title = true, artist = true, isrc = true, composer = true, album = true },
@@ -1274,10 +1316,50 @@ local function im_find_claude()
   IM.searched = true
 end
 
+local function mix_dir()
+  local _, v = reaper.GetProjExtState(0, EXT, "mixdir")
+  return v
+end
+
+-- Dateien des Mix-Ordners (neu lesen, wenn sich der Ordner geaendert hat)
+local function mix_files()
+  local dirp = mix_dir()
+  if dirp == "" then IM.mix_files = nil; IM.mix_dir_loaded = nil; return nil end
+  if IM.mix_dir_loaded ~= dirp or not IM.mix_files then
+    IM.mix_files = mix.list(dirp)
+    IM.mix_dir_loaded = dirp
+    IM.mixres, IM.mixkey, IM.nolc = nil, nil, nil
+  end
+  return IM.mix_files
+end
+
+mix_names = function()
+  local f = mix_files()
+  if not f then return nil end
+  local n = {}
+  for _, x in ipairs(f) do n[#n + 1] = x.file end
+  return n
+end
+
+local function choose_mix_dir()
+  local start = mix_dir()
+  if start == "" then
+    local _, projfn = reaper.EnumProjects(-1)
+    start = (projfn or ""):match("^(.*)[/\\]") or ""
+  end
+  if not reaper.JS_Dialog_BrowseForFolder then im_status("js_ReaScriptAPI fehlt für die Ordnerauswahl.", RED) return end
+  local rv, folder = reaper.JS_Dialog_BrowseForFolder("Mix-Ordner wählen", start)
+  if rv == 1 and folder and folder ~= "" then
+    reaper.SetProjExtState(0, EXT, "mixdir", folder)
+    IM.mix_files = nil
+    mix_files()
+  end
+end
+
 local function im_start()
   if IM.text:gsub("%s", "") == "" then im_status("Erst eine Labelcopy einfügen.", RED) return end
   if not IM.claude then im_status("Claude Code nicht gefunden - nutze den Weg über den Chat.", RED) return end
-  local ok, msg = imp.start(IM.claude, IM.text)
+  local ok, msg = imp.start(IM.claude, IM.text, mix_names())
   if not ok then im_status(msg, RED) return end
   IM.running, IM.started, IM.result = true, reaper.time_precise(), nil
   im_status("Claude analysiert die Labelcopy ...", TEXT)
@@ -1309,6 +1391,110 @@ local function im_take_answer(text)
   if not ok then im_status("Antwort nicht lesbar: " .. tostring(res), RED) return end
   IM.result = res
   im_status(string.format("Antwort übernommen: %d Tracks erkannt.", #res.tracks), GREEN)
+end
+
+-- Mixe auf Spur 1 legen, Auto CD-Marker erzeugen, optional danach (z. B. Labelcopy) - ein Undo-Schritt
+-- Liefert true | false, meldung | false (abgebrochen)
+import_mixes = function(paths, names, after, extras)
+  local tr = mix.target_track()
+  local clear = false
+  local n = mix.count_items(tr)
+  if n > 0 then
+    local rr = reaper.ShowMessageBox(string.format("Auf Spur 1 liegen bereits %d Items.\n\nSollen sie gelöscht und durch die Mixe ersetzt werden?", n),
+      "tonartstudio DDP: Mixe importieren", 4)
+    if rr ~= 6 then return false end
+    clear = true
+  end
+  local ao = lib.auto_settings()
+  ao.keep_meta, ao.names, ao.align = false, true, true
+  local job = { steps = {}, i = 0, pos = lib.FIRST_START + ao.pre, count = #paths }
+  local function step(label, fn) job.steps[#job.steps + 1] = { label = label, fn = fn } end
+  if clear then step("Spur 1 leeren", function() mix.place({}, 0, 0, true) end) end
+  for k, p in ipairs(paths) do
+    step(string.format("Mix %d/%d: %s", k, #paths, p:gsub("^.*[/\\]", "")), function()
+      local placed, nextpos = mix.place({ p }, job.pos, IM.mix_gap, false, { names[k] })
+      if not placed then error(nextpos, 0) end
+      job.pos = nextpos
+    end)
+  end
+  step("Trackmarker erzeugen", function()
+    reaper.SelectAllMediaItems(0, false)
+    local info, e = lib.auto_markers(ao)
+    if not info then error(e, 0) end
+  end)
+  if extras and next(extras) then
+    step("Trackmarker in Mixen mit mehreren Titeln", function() mix.add_part_markers(extras, IM.part_gap) end)
+  end
+  if after then step("Labelcopy übernehmen", after) end
+  step("Waveforms erzeugen", function() reaper.Main_OnCommand(40047, 0) end)
+  lib.batch = true
+  IM.job = job
+  return true
+end
+
+-- Ein Schritt pro Bildschirm-Update; am Ende ein gemeinsamer Undo-Punkt
+local function job_tick()
+  local job = IM.job
+  if not job then return end
+  job.i = job.i + 1
+  local st = job.steps[job.i]
+  if not st then
+    lib.batch = false
+    reaper.Undo_OnStateChange("tonartstudio DDP: Mixe importieren")
+    reaper.UpdateArrange()
+    IM.job = nil
+    say(string.format("%d Mixe angelegt und Marker erzeugt (ein Undo-Schritt).", job.count), GREEN)
+    IM.open = false
+    return
+  end
+  job.label = st.label
+  local ok, e = pcall(st.fn)
+  if not ok then
+    lib.batch = false
+    reaper.Undo_OnStateChange("tonartstudio DDP: Mixe importieren (abgebrochen)")
+    reaper.UpdateArrange()
+    IM.job = nil
+    im_status("Abgebrochen bei '" .. st.label .. "': " .. tostring(e) .. " - mit Undo rückgängig machen.", RED)
+  end
+end
+IM.tick = job_tick
+
+-- Zuordnung Labelcopy-Titel -> Mix-Dateien (gecacht)
+local function mix_match(r)
+  local files = mix_files()
+  if not files or #files == 0 then return nil end
+  local key = tostring(r) .. "|" .. tostring(IM.mix_dir_loaded)
+  if IM.mixkey ~= key then
+    local titles, cf = {}, {}
+    for i, t in ipairs(r.tracks) do titles[i] = (t.use_sugg and t.suggestion) or t.title; cf[i] = t.file end
+    IM.mixres = mix.match(titles, files, cf)
+    IM.mixkey = key
+  end
+  return IM.mixres
+end
+
+local function mix_cell(i, m)
+  local part = (not m.file) and IM.part_on and i > 1
+  local label = m.file and m.file.file or (part and ("-> Teil des vorherigen Mixes (+" .. math.floor(IM.part_gap) .. " s)") or "(keine Datei)")
+  local col = part and ORANGE or (not m.file and RED) or (m.source == "claude" or m.score >= 0.8) and GREEN or ORANGE
+  reaper.ImGui_SetNextItemWidth(ctx, -1)
+  reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Text(), col)
+  local open = reaper.ImGui_BeginCombo(ctx, "##mixf" .. i, label)
+  reaper.ImGui_PopStyleColor(ctx)
+  if reaper.ImGui_IsItemHovered(ctx) and m.file then
+    reaper.ImGui_SetTooltip(ctx, string.format("Zuordnung: %s, Treffer %d %%%s%s", m.source or "-", math.floor(m.score * 100 + 0.5),
+      m.file.rev >= 0 and ("\nRevision/Version " .. m.file.rev) or "", m.file.date ~= "" and ("\nDatum " .. m.file.date) or ""))
+  end
+  if open then
+    if reaper.ImGui_Selectable(ctx, (i > 1 and "Teil des vorherigen Mixes (kein eigener Mix)" or "(keine Datei)") .. "##none", m.file == nil) then
+      m.file = nil
+      if i > 1 and not IM.part_on then IM.part_on = true; reaper.SetExtState(EXT, "part_on", "1", true) end
+    end
+    for ci, f in ipairs(m.candidates) do
+      if reaper.ImGui_Selectable(ctx, f.file .. "##c" .. ci, m.file == f) then m.file = f; m.source = "manuell"; m.score = 1 end
+    end
+    reaper.ImGui_EndCombo(ctx)
+  end
 end
 
 local function im_draw_result(d)
@@ -1369,18 +1555,20 @@ local function im_draw_result(d)
   reaper.ImGui_SameLine(ctx)
   ch, IM.choice.composer = reaper.ImGui_Checkbox(ctx, "Komponisten", IM.choice.composer)
 
+  local mres = IM.mix_on and mix_match(r) or nil
   local flags = reaper.ImGui_TableFlags_Borders() | reaper.ImGui_TableFlags_RowBg() | reaper.ImGui_TableFlags_Resizable()
-  if reaper.ImGui_BeginTable(ctx, "im_tracks", 8, flags) then
+  if reaper.ImGui_BeginTable(ctx, mres and "im_tracks_mix" or "im_tracks", 8, flags) then
     local fixed = reaper.ImGui_TableColumnFlags_WidthFixed()
     local stretch = reaper.ImGui_TableColumnFlags_WidthStretch()
     reaper.ImGui_TableSetupColumn(ctx, "Nr", fixed, 30 * SC)
-    reaper.ImGui_TableSetupColumn(ctx, "Titel bisher", stretch, 2)
+    if mres then reaper.ImGui_TableSetupColumn(ctx, "Mix-Datei", stretch, 3)
+    else reaper.ImGui_TableSetupColumn(ctx, "Titel bisher", stretch, 2) end
     reaper.ImGui_TableSetupColumn(ctx, "Titel neu", stretch, 3)
     reaper.ImGui_TableSetupColumn(ctx, "Artist", stretch, 2)
     reaper.ImGui_TableSetupColumn(ctx, "ISRC", fixed, 140 * SC)
     reaper.ImGui_TableSetupColumn(ctx, "Komponist", stretch, 2)
     reaper.ImGui_TableSetupColumn(ctx, "Dauer LC", fixed, 75 * SC)
-    reaper.ImGui_TableSetupColumn(ctx, "Projekt", fixed, 75 * SC)
+    reaper.ImGui_TableSetupColumn(ctx, mres and "Länge Mix" or "Projekt", fixed, 75 * SC)
     reaper.ImGui_TableHeadersRow(ctx)
     for i, lc in ipairs(r.tracks) do
       local t = d.tracks[i]
@@ -1388,7 +1576,8 @@ local function im_draw_result(d)
       reaper.ImGui_TableNextRow(ctx)
       reaper.ImGui_TableNextColumn(ctx); reaper.ImGui_AlignTextToFramePadding(ctx)
       if t then reaper.ImGui_Text(ctx, tostring(i)) else color_text(RED, tostring(i)) end
-      reaper.ImGui_TableNextColumn(ctx); color_text(GREY, t and t.title or "(kein Marker)")
+      reaper.ImGui_TableNextColumn(ctx)
+      if mres then mix_cell(i, mres[i]) else color_text(GREY, t and t.title or "(kein Marker)") end
       reaper.ImGui_TableNextColumn(ctx)
       if lc.suggestion then
         local c2
@@ -1408,7 +1597,17 @@ local function im_draw_result(d)
       local ds = imp.duration_s(lc.duration)
       reaper.ImGui_TableNextColumn(ctx); reaper.ImGui_Text(ctx, lc.duration or "-")
       reaper.ImGui_TableNextColumn(ctx)
-      if t and L[i] then
+      if mres then
+        local f = mres[i].file
+        local ml = f and mix.file_length(f.path)
+        if ml then
+          local txt = lib.fmt_cd(ml)
+          if ds and math.abs(ds - ml) > 15 then color_text(ORANGE, txt) else reaper.ImGui_Text(ctx, txt) end
+          if ds and reaper.ImGui_IsItemHovered(ctx) then reaper.ImGui_SetTooltip(ctx, string.format("Abweichung zur Labelcopy: %.1f s (Mix vs. Master, kleine Abweichungen sind normal)", ml - ds)) end
+        else
+          reaper.ImGui_Text(ctx, "-")
+        end
+      elseif t and L[i] then
         local txt = lib.fmt_cd(L[i])
         if ds then
           local diff = math.abs(ds - L[i])
@@ -1428,12 +1627,35 @@ local function im_draw_result(d)
     end
     reaper.ImGui_EndTable(ctx)
   end
-  color_text(GREY, "Projekt-Länge: grün = passt zur Labelcopy, orange = > 2 s, rot = > 5 s Abweichung.")
+  if mres then
+    color_text(GREY, "Mix-Datei: grün = sicher (Claude oder > 80 % Treffer), orange = bitte prüfen / Teil des vorherigen Mixes, rot = keine Datei.")
+  else
+    color_text(GREY, "Projekt-Länge: grün = passt zur Labelcopy, orange = > 2 s, rot = > 5 s Abweichung.")
+  end
 
   reaper.ImGui_Spacing(ctx)
-  if icon_text_button("im_apply", "Übernehmen", ic_play, C_DDP) then
-    local n = imp.apply(r, { title = IM.choice.title, artist = IM.choice.artist, isrc = IM.choice.isrc,
-      composer = IM.choice.composer, album = IM.choice.album, ean_idx = r.ean_idx })
+  local choice = { title = IM.choice.title, artist = IM.choice.artist, isrc = IM.choice.isrc,
+    composer = IM.choice.composer, album = IM.choice.album, ean_idx = r.ean_idx }
+  if mres then
+    if icon_text_button("im_apply_mix", "Mixe anlegen, Marker erzeugen, Labelcopy übernehmen", ic_play, C_DDP) then
+      local paths, names, extras = {}, {}, {}
+      for i, m in ipairs(mres) do
+        local title = (r.tracks[i].use_sugg and r.tracks[i].suggestion) or r.tracks[i].title
+        if m.file then
+          paths[#paths + 1] = m.file.path
+          names[#names + 1] = title
+        elseif IM.part_on and #paths > 0 then
+          extras[#paths] = (extras[#paths] or 0) + 1
+        else
+          im_status(i == 1 and "Titel 1 braucht eine Mix-Datei." or ("Titel " .. i .. " hat keine Mix-Datei - bitte zuordnen oder 'Teil des vorherigen Mixes' wählen."), RED)
+          return
+        end
+      end
+      local ok2, e2 = import_mixes(paths, names, function() imp.apply(r, choice) end, extras)
+      if not ok2 and e2 then im_status(e2, RED) end
+    end
+  elseif icon_text_button("im_apply", "Übernehmen", ic_play, C_DDP) then
+    local n = imp.apply(r, choice)
     say(n .. " Tracks aus der Labelcopy übernommen (ein Undo-Schritt).", GREEN)
     IM.open = false
   end
@@ -1444,9 +1666,18 @@ local function draw_import(d)
   if not IM.searched then im_find_claude() end
   im_poll()
   reaper.ImGui_SetNextWindowSize(ctx, 1000 * SC, 720 * SC, reaper.ImGui_Cond_FirstUseEver())
-  local visible, open = reaper.ImGui_Begin(ctx, "Labelcopy importieren", true)
-  if not open then IM.open = false end
+  local visible, open = reaper.ImGui_Begin(ctx, "Labelcopy und Mixe importieren###lcimport", true)
+  if not open and not IM.job then IM.open = false end
   if not visible then return end
+  if IM.job then
+    local job = IM.job
+    reaper.ImGui_Spacing(ctx)
+    reaper.ImGui_Text(ctx, "Mixe werden importiert ...")
+    reaper.ImGui_ProgressBar(ctx, math.min(1, job.i / #job.steps), -1, 0, job.label or "")
+    color_text(GREY, string.format("Schritt %d von %d", math.max(1, job.i), #job.steps))
+    reaper.ImGui_End(ctx)
+    return
+  end
   local ok, err = pcall(function()
     -- 1. Text
     reaper.ImGui_AlignTextToFramePadding(ctx)
@@ -1481,7 +1712,7 @@ local function draw_import(d)
     if reaper.ImGui_Button(ctx, "Prompt für den Claude-Chat kopieren") then
       if IM.text:gsub("%s", "") == "" then im_status("Erst eine Labelcopy einfügen.", RED)
       else
-        reaper.ImGui_SetClipboardText(ctx, imp.full_prompt(IM.text))
+        reaper.ImGui_SetClipboardText(ctx, imp.full_prompt(IM.text, mix_names()))
         im_status("Prompt kopiert - in Claude einfügen, Antwort kopieren und dann 'Antwort einfügen' klicken.", TEXT)
       end
     end
@@ -1508,11 +1739,613 @@ local function draw_import(d)
 
     if IM.status ~= "" then status_line(IM.status_col or TEXT, IM.status) end
 
+    -- Mix-Ordner
+    reaper.ImGui_Spacing(ctx)
+    reaper.ImGui_AlignTextToFramePadding(ctx)
+    reaper.ImGui_Text(ctx, "Mixe (optional)")
+    reaper.ImGui_SameLine(ctx)
+    if reaper.ImGui_SmallButton(ctx, "Mix-Ordner wählen") then choose_mix_dir() end
+    local mf = mix_files()
+    if mf then
+      reaper.ImGui_SameLine(ctx)
+      color_text(GREY, string.format("%s  (%d Audiodateien)", mix_dir(), #mf))
+      reaper.ImGui_SameLine(ctx)
+      if reaper.ImGui_SmallButton(ctx, "Neu einlesen") then IM.mix_files = nil; mix_files() end
+      reaper.ImGui_SameLine(ctx)
+      if reaper.ImGui_SmallButton(ctx, "Ordner entfernen") then reaper.SetProjExtState(0, EXT, "mixdir", ""); mix_files() end
+      local ch2
+      ch2, IM.mix_on = reaper.ImGui_Checkbox(ctx, "Mixe auf Spur 1 anlegen", IM.mix_on)
+      reaper.ImGui_SameLine(ctx, 0, 20 * SC)
+      reaper.ImGui_AlignTextToFramePadding(ctx)
+      color_text(GREY, "Abstand")
+      reaper.ImGui_SameLine(ctx)
+      local g = input_num("mix_gap", "##mix_gap", IM.mix_gap, 64 * SC)
+      if g ~= nil then IM.mix_gap = math.max(0, g); reaper.SetExtState(EXT, "mix_gap", tostring(IM.mix_gap), true) end
+      reaper.ImGui_SameLine(ctx)
+      color_text(GREY, "s  (Ende -> nächster Anfang; danach Auto CD-Marker mit deren Einstellungen)")
+      local ch4, v4 = reaper.ImGui_Checkbox(ctx, "Titel ohne eigenen Mix als Trackmarker im vorherigen Mix anlegen", IM.part_on)
+      if ch4 then IM.part_on = v4; reaper.SetExtState(EXT, "part_on", v4 and "1" or "0", true) end
+      if reaper.ImGui_IsItemHovered(ctx) then reaper.ImGui_SetTooltip(ctx, "Für Mixe, die mehrere Titel enthalten. Die Marker liegen im Abstand hinter dem Trackmarker des Mixes und werden danach von Hand an die richtige Stelle geschoben.") end
+      reaper.ImGui_SameLine(ctx, 0, 12 * SC)
+      reaper.ImGui_AlignTextToFramePadding(ctx)
+      color_text(GREY, "Abstand")
+      reaper.ImGui_SameLine(ctx)
+      local pg = input_num("part_gap", "##part_gap", IM.part_gap, 64 * SC)
+      if pg ~= nil then IM.part_gap = math.max(4, pg); reaper.SetExtState(EXT, "part_gap", tostring(IM.part_gap), true) end
+      reaper.ImGui_SameLine(ctx)
+      color_text(GREY, "s")
+    end
+
+    -- Ohne Labelcopy: Mixe direkt anlegen
+    if mf and #mf > 0 and not IM.result and IM.mix_on then
+      reaper.ImGui_Spacing(ctx)
+      reaper.ImGui_Text(ctx, "Ohne Labelcopy: Reihenfolge prüfen und anlegen")
+      if not IM.nolc then
+        local songs = mix.default_order(mix.songs(mf))
+        IM.nolc = {}
+        for _, sg in ipairs(songs) do IM.nolc[#IM.nolc + 1] = { song = sg, file = sg.files[1], on = true } end
+      end
+      local flags = reaper.ImGui_TableFlags_Borders() | reaper.ImGui_TableFlags_RowBg()
+      if reaper.ImGui_BeginTable(ctx, "nolc", 5, flags) then
+        local fixed = reaper.ImGui_TableColumnFlags_WidthFixed()
+        local stretch = reaper.ImGui_TableColumnFlags_WidthStretch()
+        reaper.ImGui_TableSetupColumn(ctx, "", fixed, 28 * SC)
+        reaper.ImGui_TableSetupColumn(ctx, "Reihenfolge", fixed, 70 * SC)
+        reaper.ImGui_TableSetupColumn(ctx, "Titel", stretch, 2)
+        reaper.ImGui_TableSetupColumn(ctx, "Datei / Revision", stretch, 3)
+        reaper.ImGui_TableSetupColumn(ctx, "Länge", fixed, 75 * SC)
+        reaper.ImGui_TableHeadersRow(ctx)
+        local move
+        for i, row in ipairs(IM.nolc) do
+          reaper.ImGui_PushID(ctx, "nl" .. i)
+          reaper.ImGui_TableNextRow(ctx)
+          reaper.ImGui_TableNextColumn(ctx)
+          local c3
+          c3, row.on = reaper.ImGui_Checkbox(ctx, "##on", row.on)
+          reaper.ImGui_TableNextColumn(ctx)
+          if reaper.ImGui_SmallButton(ctx, "^") and i > 1 then move = { i, i - 1 } end
+          reaper.ImGui_SameLine(ctx, 0, 2 * SC)
+          if reaper.ImGui_SmallButton(ctx, "v") and i < #IM.nolc then move = { i, i + 1 } end
+          reaper.ImGui_TableNextColumn(ctx)
+          reaper.ImGui_AlignTextToFramePadding(ctx)
+          reaper.ImGui_Text(ctx, row.file.pretty ~= "" and row.file.pretty or row.file.base)
+          reaper.ImGui_TableNextColumn(ctx)
+          reaper.ImGui_SetNextItemWidth(ctx, -1)
+          if reaper.ImGui_BeginCombo(ctx, "##v", row.file.file) then
+            for ci, f in ipairs(row.song.files) do
+              if reaper.ImGui_Selectable(ctx, f.file .. "##c" .. ci, f == row.file) then row.file = f end
+            end
+            reaper.ImGui_EndCombo(ctx)
+          end
+          reaper.ImGui_TableNextColumn(ctx)
+          local ml = mix.file_length(row.file.path)
+          reaper.ImGui_Text(ctx, ml and lib.fmt_cd(ml) or "-")
+          reaper.ImGui_PopID(ctx)
+        end
+        reaper.ImGui_EndTable(ctx)
+        if move then IM.nolc[move[1]], IM.nolc[move[2]] = IM.nolc[move[2]], IM.nolc[move[1]] end
+      end
+      if icon_text_button("nolc_go", "Mixe anlegen und Marker erzeugen", ic_play, C_DDP) then
+        local paths, names = {}, {}
+        for _, row in ipairs(IM.nolc) do
+          if row.on then
+            paths[#paths + 1] = row.file.path
+            names[#names + 1] = row.file.pretty ~= "" and row.file.pretty or row.file.base
+          end
+        end
+        if #paths == 0 then im_status("Keine Datei ausgewählt.", RED)
+        else
+          local ok3, e3 = import_mixes(paths, names, nil)
+          if not ok3 and e3 then im_status(e3, RED) end
+        end
+      end
+      color_text(GREY, "Reihenfolge: nach Nummer im Dateinamen, sonst alphabetisch. Mit ^ / v umsortieren.")
+    end
+
     -- 3. Vorschau
     if IM.result then
       reaper.ImGui_Spacing(ctx)
       reaper.ImGui_Text(ctx, "3. Prüfen und übernehmen")
       im_draw_result(d)
+    end
+  end)
+  reaper.ImGui_End(ctx)
+  if not ok then error(err, 0) end
+end
+
+----------------------------------------------------------------------
+-- Auto CD-Marker (eigenes Fenster)
+----------------------------------------------------------------------
+AM = { open = false, o = lib.auto_settings(), msg = "", msg_col = nil }
+
+local function draw_auto(d)
+  if not AM.open then return end
+  reaper.ImGui_SetNextWindowSize(ctx, 560 * SC, 0, reaper.ImGui_Cond_Always())
+  local visible, open = reaper.ImGui_Begin(ctx, "Auto CD-Marker", true)
+  if not open then AM.open = false end
+  if not visible then return end
+  local ok, err = pcall(function()
+    local o = AM.o
+    local segs, src = lib.auto_source(o.merge)
+    reaper.ImGui_AlignTextToFramePadding(ctx)
+    color_text(GREY, "Quelle:")
+    reaper.ImGui_SameLine(ctx)
+    reaper.ImGui_Text(ctx, (src ~= "" and src or "keine Items") .. "  ->  " .. #segs .. " Tracks")
+    if reaper.ImGui_IsItemHovered(ctx) then reaper.ImGui_SetTooltip(ctx, "Markierte Items; ist nichts markiert, alle Items auf Spur 1.") end
+    reaper.ImGui_Spacing(ctx)
+
+    local function num(key, label, tip)
+      reaper.ImGui_AlignTextToFramePadding(ctx)
+      reaper.ImGui_Text(ctx, label)
+      reaper.ImGui_SameLine(ctx, 230 * SC)
+      local v = input_num("am_" .. key, "##am_" .. key, o[key], 80 * SC)
+      if v ~= nil then o[key] = math.max(0, v); lib.save_auto_settings(o) end
+      reaper.ImGui_SameLine(ctx)
+      color_text(GREY, "s")
+      if tip and reaper.ImGui_IsItemHovered(ctx) then reaper.ImGui_SetTooltip(ctx, tip) end
+    end
+    local function chk(key, label, tip)
+      local ch, v = reaper.ImGui_Checkbox(ctx, label .. "##am_" .. key, o[key])
+      if ch then o[key] = v; lib.save_auto_settings(o) end
+      if tip and reaper.ImGui_IsItemHovered(ctx) then reaper.ImGui_SetTooltip(ctx, tip) end
+    end
+
+    num("pre", "Vorlauf Trackmarker", "Trackmarker liegt so weit vor dem Item-Anfang.")
+    num("post", "Nachlauf (Pause / CD-Ende)", "Pausenmarker bzw. CD-Ende liegt so weit nach dem Item-Ende.")
+    reaper.ImGui_Spacing(ctx)
+    chk("pauses", "Pausenmarker an den Item-Enden", "Nur wenn bis zum nächsten Trackmarker eine Lücke bleibt (nicht bei Crossfades).")
+    chk("cdend", "CD-Ende nach dem letzten Item")
+    chk("align", "Track 1 auf " .. lib.fmt_cd(lib.FIRST_START) .. " ausrichten (verschiebt alles)")
+    chk("keep_meta", "Vorhandene Titel, Artist, ISRC, Komponist übernehmen (nach Reihenfolge)")
+    chk("names", "Fehlende Titel aus den Item-Namen", "Dateiendung und führende Nummern ('01 - ', '01_') werden entfernt.")
+    chk("merge", "Überlappende / direkt anschließende Items zu einem Track zusammenfassen",
+      "Für Songs, die aus mehreren Items geschnitten sind. Achtung: Auch Songs mit Crossfade zum nächsten werden dann zusammengefasst.")
+
+    reaper.ImGui_Spacing(ctx)
+    if #d.tracks > 0 then
+      status_line(ORANGE, string.format("Die vorhandenen %d Trackmarker und alle Pausenmarker werden ersetzt.", #d.tracks))
+    end
+    if #segs > 0 then
+      local prev = {}
+      for i = 1, math.min(#segs, 4) do
+        local nm = lib.clean_item_name(segs[i].name)
+        prev[#prev + 1] = string.format("%d  %s  %s", i, lib.fmt_cd(math.max(0, segs[i].s - o.pre)), nm ~= "" and nm or "-")
+      end
+      if #segs > 4 then prev[#prev + 1] = "..." end
+      for _, l in ipairs(prev) do color_text(GREY, l) end
+      color_text(GREY, "(Zeiten vor dem Ausrichten auf 00:02:00)")
+    end
+    reaper.ImGui_Spacing(ctx)
+    if icon_text_button("am_go", "Marker erzeugen", ic_flag, C_TRACK) then
+      local info, e = lib.auto_markers(o)
+      if not info then
+        AM.msg, AM.msg_col = e, RED
+      else
+        local txt = string.format("%d Trackmarker, %d Pausenmarker erzeugt.", info.tracks, info.pauses)
+        if info.lead and info.lead ~= "ok" then
+          AM.msg, AM.msg_col = txt .. " Track 1 nicht ausgerichtet: " .. info.lead, ORANGE
+        else
+          say(txt .. " (ein Undo-Schritt)", GREEN)
+          AM.msg = ""
+          AM.open = false
+        end
+      end
+    end
+    if AM.msg ~= "" then status_line(AM.msg_col or TEXT, AM.msg) end
+  end)
+  reaper.ImGui_End(ctx)
+  if not ok then error(err, 0) end
+end
+
+----------------------------------------------------------------------
+-- Audio-Pruefung (eigenes Fenster)
+----------------------------------------------------------------------
+AC = {
+  open = false, py = reaper.GetExtState(EXT, "py_path"), py_ok = nil, py_msg = "", searched = false,
+  sens = reaper.GetExtState(EXT, "chk_sens") ~= "" and reaper.GetExtState(EXT, "chk_sens") or "mittel",
+  checks = { click = true, dropout = true, silence = true, clip = true, edge = true },
+  running = false, installing = false, progress = 0, started = 0, msg = "", msg_col = nil, use_sel = false,
+}
+
+local function ac_find()
+  local py, ok, msg = chk.find_python(reaper.GetExtState(EXT, "py_path"))
+  AC.py, AC.py_ok, AC.py_msg, AC.searched = py, ok, msg, true
+end
+
+local function ac_tick()
+  if AC.installing then
+    local done, log = chk.install_poll()
+    if done ~= nil then
+      AC.installing = false
+      if done then ac_find(); AC.msg, AC.msg_col = "Pakete installiert.", GREEN
+      else AC.msg, AC.msg_col = "Installation fehlgeschlagen: " .. (log or ""), RED end
+    end
+  end
+  if AC.running then
+    local st, res = chk.poll()
+    if st == "running" then
+      AC.progress = res
+    elseif st == "done" then
+      AC.running = false
+      chk.set_markers(res.findings or {})
+      local n = #(res.findings or {})
+      local extra = ""
+      if res.errors and #res.errors > 0 then extra = "  Nicht lesbar: " .. table.concat(res.errors, "; ") end
+      if res.truncated then extra = extra .. "  (Liste auf 500 begrenzt)" end
+      AC.msg = (n == 0 and "Keine Auffälligkeiten gefunden." or (n .. " Stellen markiert.")) .. extra
+      AC.msg_col = n == 0 and GREEN or ORANGE
+    else
+      AC.running = false
+      AC.msg, AC.msg_col = res, RED
+    end
+  end
+end
+AC.tick = ac_tick
+
+local function draw_check(d)
+  if not AC.open then return end
+  if not AC.searched then ac_find() end
+  reaper.ImGui_SetNextWindowSize(ctx, 760 * SC, 560 * SC, reaper.ImGui_Cond_FirstUseEver())
+  local visible, open = reaper.ImGui_Begin(ctx, "Audio prüfen", true)
+  if not open then AC.open = false end
+  if not visible then return end
+  local ok, err = pcall(function()
+    -- Python
+    if AC.py_ok then
+      status_line(GREEN, AC.py_msg)
+    else
+      status_line(ORANGE, AC.py_msg ~= "" and AC.py_msg or "Python wird gesucht ...")
+      if AC.py and not AC.installing then
+        reaper.ImGui_SameLine(ctx)
+        if reaper.ImGui_SmallButton(ctx, "numpy + soundfile installieren") then
+          chk.install_packages(AC.py); AC.installing = true
+          AC.msg, AC.msg_col = "Lege eigene Python-Umgebung an und installiere numpy + soundfile ...", TEXT
+        end
+      end
+      reaper.ImGui_AlignTextToFramePadding(ctx)
+      color_text(GREY, "Pfad zu python3 (optional):")
+      reaper.ImGui_SameLine(ctx)
+      local out = input_text("py_path", "##py_path", reaper.GetExtState(EXT, "py_path"), 300 * SC)
+      if out ~= nil then reaper.SetExtState(EXT, "py_path", out, true); ac_find() end
+      reaper.ImGui_SameLine(ctx)
+      if reaper.ImGui_SmallButton(ctx, "Erneut prüfen") then ac_find() end
+    end
+    reaper.ImGui_Separator(ctx)
+
+    -- Einstellungen
+    local jobs, src, total, skipped = chk.jobs(AC.use_sel)
+    reaper.ImGui_AlignTextToFramePadding(ctx)
+    color_text(GREY, "Quelle:")
+    reaper.ImGui_SameLine(ctx)
+    reaper.ImGui_Text(ctx, string.format("%s  (%s Material%s)", src ~= "" and src or "keine Items", lib.fmt_cd(total),
+      skipped > 0 and (", " .. skipped .. " ohne Audiodatei") or ""))
+    reaper.ImGui_SameLine(ctx, 0, 16 * SC)
+    local c0
+    c0, AC.use_sel = reaper.ImGui_Checkbox(ctx, "nur markierte Items", AC.use_sel)
+
+    local function cb(key, label, tip)
+      local c, v = reaper.ImGui_Checkbox(ctx, label .. "##chk_" .. key, AC.checks[key])
+      if c then AC.checks[key] = v end
+      if tip and reaper.ImGui_IsItemHovered(ctx) then reaper.ImGui_SetTooltip(ctx, tip) end
+    end
+    cb("click", "Knackser", "Kurze Impulse (1-3 Samples), die sich nicht aus dem Signal vorhersagen lassen. Schlagzeug-Transienten werden ausgefiltert.")
+    reaper.ImGui_SameLine(ctx)
+    cb("dropout", "Dropouts", "Plötzliche Pegeleinbrüche (1-120 ms) mit sofortiger Rückkehr.")
+    reaper.ImGui_SameLine(ctx)
+    cb("silence", "Digitale Stille", "Exakte Nullen mitten im Signal.")
+    reaper.ImGui_SameLine(ctx)
+    cb("clip", "Clipping / Flat-Top", "Mehrere Samples auf Vollaussteuerung oder auf gleichem Wert bei hohem Pegel.")
+    reaper.ImGui_SameLine(ctx)
+    cb("edge", "Harte Schnitte", "Item-Anfang/-Ende mitten im Signal ohne Fade.")
+
+    reaper.ImGui_AlignTextToFramePadding(ctx)
+    color_text(GREY, "Empfindlichkeit:")
+    for _, sv in ipairs({ "niedrig", "mittel", "hoch" }) do
+      reaper.ImGui_SameLine(ctx)
+      if reaper.ImGui_RadioButton(ctx, sv .. "##sens", AC.sens == sv) then AC.sens = sv; reaper.SetExtState(EXT, "chk_sens", sv, true) end
+    end
+    reaper.ImGui_SameLine(ctx)
+    color_text(GREY, "(hoch findet leisere Knackser, braucht etwa doppelt so lange)")
+
+    reaper.ImGui_Spacing(ctx)
+    if AC.running then
+      reaper.ImGui_ProgressBar(ctx, AC.progress, -1, 0, string.format("%d %%  -  %d s", math.floor(AC.progress * 100), math.floor(reaper.time_precise() - AC.started)))
+    elseif AC.installing then
+      reaper.ImGui_ProgressBar(ctx, (reaper.time_precise() * 0.5) % 1, -1, 0, "Installiere Pakete ...")
+    else
+      if icon_text_button("chk_go", "Prüfung starten", ic_play, C_DDP) then
+        if not AC.py_ok then AC.msg, AC.msg_col = "Python mit numpy/soundfile wird benötigt.", RED
+        elseif #jobs == 0 then AC.msg, AC.msg_col = "Keine Items mit Audiodatei gefunden.", RED
+        else
+          local ok2, e2 = chk.start(AC.py, jobs, AC.checks, AC.sens)
+          if ok2 then AC.running, AC.progress, AC.started, AC.msg = true, 0, reaper.time_precise(), ""
+          else AC.msg, AC.msg_col = e2, RED end
+        end
+      end
+    end
+    if AC.msg ~= "" then status_line(AC.msg_col or TEXT, AC.msg) end
+
+    -- Fundstellen
+    local list = chk.list()
+    reaper.ImGui_Separator(ctx)
+    reaper.ImGui_AlignTextToFramePadding(ctx)
+    reaper.ImGui_Text(ctx, string.format("Prüfmarker im Projekt: %d", #list))
+    if #list > 0 then
+      reaper.ImGui_SameLine(ctx)
+      if reaper.ImGui_SmallButton(ctx, "Alle löschen") then
+        local n = chk.clear_markers(); AC.msg, AC.msg_col = n .. " Prüfmarker gelöscht.", TEXT
+      end
+      local flags = reaper.ImGui_TableFlags_Borders() | reaper.ImGui_TableFlags_RowBg() | reaper.ImGui_TableFlags_ScrollY()
+      if reaper.ImGui_BeginTable(ctx, "chk_list", 5, flags, 0, 260 * SC) then
+        local fixed = reaper.ImGui_TableColumnFlags_WidthFixed()
+        local stretch = reaper.ImGui_TableColumnFlags_WidthStretch()
+        reaper.ImGui_TableSetupColumn(ctx, "Zeit", fixed, 80 * SC)
+        reaper.ImGui_TableSetupColumn(ctx, "Track", fixed, 50 * SC)
+        reaper.ImGui_TableSetupColumn(ctx, "Befund", stretch, 1)
+        reaper.ImGui_TableSetupColumn(ctx, "", fixed, reaper.ImGui_GetFrameHeight(ctx) * 3.75 + 8 * SC)
+        reaper.ImGui_TableSetupColumn(ctx, "erledigt", fixed, 60 * SC)
+        reaper.ImGui_TableHeadersRow(ctx)
+        local remove
+        for i, m in ipairs(list) do
+          reaper.ImGui_PushID(ctx, "ck" .. m.idx)
+          reaper.ImGui_TableNextRow(ctx)
+          reaper.ImGui_TableNextColumn(ctx); reaper.ImGui_AlignTextToFramePadding(ctx); reaper.ImGui_Text(ctx, lib.fmt_cd(m.pos))
+          reaper.ImGui_TableNextColumn(ctx); reaper.ImGui_Text(ctx, tostring(current_track(d, m.pos)))
+          reaper.ImGui_TableNextColumn(ctx); color_text(ORANGE, m.name)
+          reaper.ImGui_TableNextColumn(ctx); transport_buttons("ck" .. m.idx, m.pos)
+          reaper.ImGui_TableNextColumn(ctx)
+          if reaper.ImGui_SmallButton(ctx, "erledigt") then remove = m.idx end
+          reaper.ImGui_PopID(ctx)
+        end
+        reaper.ImGui_EndTable(ctx)
+        if remove then chk.remove(remove) end
+      end
+      color_text(GREY, "Prüfmarker beginnen mit „?“ und werden vom DDP-Export ignoriert. „erledigt“ löscht den Marker.")
+    end
+  end)
+  reaper.ImGui_End(ctx)
+  if not ok then error(err, 0) end
+end
+
+----------------------------------------------------------------------
+-- Export-Fenster: Hi-Res-Master + SoX (SRC/Dither) -> DDP, WAV, MP3
+----------------------------------------------------------------------
+EX = { open = false, s = ex.settings(), msg = "", searched = false }
+
+local function ex_status(m, c) EX.msg, EX.msg_col = m, c or TEXT end
+
+local function ex_find()
+  EX.sox, EX.lame, EX.tool_msg = ex.find_tools()
+  EX.searched = true
+end
+
+local function ex_finish(ok, m)
+  local job = EX.job
+  EX.job = nil
+  if not ok then ex_status(m, RED) return end
+  local lines = { m }
+  local clips = ex.clip_warnings()
+  local ev, per = ex.read_overs(imp.decode)
+  if #ev > 0 then
+    ex.set_over_markers(ev)
+    lines[#lines + 1] = string.format("%d Over-Stelle(n) nach dem SRC als rote Marker „?Over …“ gesetzt:", #ev)
+    for _, f in ipairs(per) do
+      local db = string.format("%.2f", f.peak_db or 0):gsub("%.", ",")
+      lines[#lines + 1] = string.format("   %s kHz: %d Stellen, %d Samples, max. +%s dB", f.label, f.count, f.samples, db)
+    end
+  elseif #clips > 0 then
+    lines[#lines + 1] = "SoX hat nach der Wandlung geclippt, die Stellen ließen sich nicht bestimmen (Python 3 mit numpy fehlt, oder nur Dither an 0 dBFS):"
+    for i = 1, math.min(#clips, 6) do lines[#lines + 1] = "   " .. clips[i] end
+  end
+  ex_status(table.concat(lines, "\n"), (#clips > 0 or #ev > 0) and ORANGE or GREEN)
+  say("Export fertig: " .. job.p.dir, GREEN)
+  if EX.s.open then os.execute("open " .. "'" .. job.p.dir:gsub("'", "'\\''") .. "'") end
+end
+
+-- ein Schritt pro Bildschirm-Update
+local function ex_tick()
+  local job = EX.job
+  if not job then return end
+  local s = EX.s
+  if job.state == "hires" then
+    local path, e = ex.render_hires(job.p)
+    if not path then return ex_finish(false, e) end
+    if s.ddp and s.writer ~= "reaper" then
+      local okd, ed = ex.write_descriptors(job.p, job.d)
+      if not okd then return ex_finish(false, "DDP: " .. tostring(ed)) end
+    end
+    job.steps = ex.start(job.p, s, EX.sox, s.mp3 and EX.lame or nil)
+    job.state, job.t0 = "sox", reaper.time_precise()
+  elseif job.state == "sox" then
+    local st = ex.poll()
+    job.step, job.text = st.step or 0, st.text or "SoX startet ..."
+    if s.ddp and s.writer == "reaper" and not job.ddp_done and st.cd_ready then
+      job.ddp_done = true
+      job.text = "DDP wird geschrieben ..."
+      local ok, e = ex.render_ddp(job.p, job.d)
+      if not ok then job.ddp_err = e end
+    end
+    if st.done ~= nil then
+      if not st.done then
+        local log = ex.log()
+        return ex_finish(false, "SoX-Fehler:\n" .. log:sub(-700))
+      end
+      if s.ddp and s.writer == "reaper" and not job.ddp_done then
+        job.ddp_done = true
+        local ok, e = ex.render_ddp(job.p, job.d)
+        if not ok then job.ddp_err = e end
+      elseif s.ddp then
+        local ok, e = ex.verify_image(job.p)
+        if not ok then job.ddp_err = "DDP-Prüfung fehlgeschlagen: " .. tostring(e) end
+      end
+      if job.ddp_err then return ex_finish(false, job.ddp_err .. "\n(Die übrigen Formate liegen in " .. job.p.dir .. ")") end
+      if s.ddp and pq_auto then pq.write(job.d, pq_by, job.p.ddp_dir, pq_mode) end
+      ex_finish(true, string.format("Fertig in %d s:  %s", math.floor(reaper.time_precise() - job.t0 + 0.5), job.p.dir))
+    end
+  end
+end
+
+local function ex_start()
+  local s = EX.s
+  if not EX.sox then ex_status("SoX wird benötigt:  brew install sox lame", RED) return end
+  local any = false
+  for _, f in ipairs(ex.FORMATS) do if s[f.id] then any = true end end
+  if not any then ex_status("Kein Format gewählt.", RED) return end
+  if not s.tracks and not s.whole then
+    local only_ddp = true
+    for _, f in ipairs(ex.FORMATS) do if s[f.id] and f.id ~= "ddp" then only_ddp = false end end
+    if not only_ddp then ex_status("Einzeltracks und/oder Gesamtdatei wählen.", RED) return end
+  end
+  local d = lib.read()
+  local p, e = ex.plan(d, s, EX.dir)
+  if not p then ex_status(e, RED) return end
+  if s.ddp and s.writer ~= "reaper" then
+    local errs = ex.ddp_check(d)
+    if #errs > 0 then ex_status("DDP nicht möglich:\n" .. table.concat(errs, "\n"), RED) return end
+  end
+  ex.save_settings(s)
+  reaper.OnStopButton()
+  EX.job = { state = "hires", p = p, d = d, step = 0, steps = 1, text = "Hi-Res-Master wird gerendert ..." }
+  ex_status("")
+end
+
+local function draw_export(d)
+  if not EX.open then return end
+  if not EX.searched then ex_find() end
+  reaper.ImGui_SetNextWindowSize(ctx, 640 * SC, 600 * SC, reaper.ImGui_Cond_FirstUseEver())
+  local visible, open = reaper.ImGui_Begin(ctx, "Exportieren", true)
+  if not open and not EX.job then EX.open = false end
+  if not visible then return end
+  local ok, err = pcall(function()
+    local s = EX.s
+    -- Werkzeuge
+    if EX.sox then status_line(EX.lame and GREEN or ORANGE, EX.tool_msg)
+    else status_line(RED, EX.tool_msg) end
+    if not EX.sox or not EX.lame then
+      reaper.ImGui_SameLine(ctx)
+      if reaper.ImGui_SmallButton(ctx, "Erneut suchen") then ex_find() end
+    end
+    reaper.ImGui_Separator(ctx)
+
+    -- Quelle
+    local p = ex.plan(d, s, EX.dir)
+    reaper.ImGui_AlignTextToFramePadding(ctx)
+    color_text(GREY, "Quelle:")
+    reaper.ImGui_SameLine(ctx)
+    if p then
+      reaper.ImGui_Text(ctx, string.format("Master-Mix 0 bis CD-Ende (%s), %s kHz / 24 Bit - bleibt als Hi-Res-Master erhalten",
+        lib.fmt_cd(p.endpos), ex.khz(p.srate)))
+    else
+      color_text(RED, "keine Trackmarker")
+    end
+    reaper.ImGui_AlignTextToFramePadding(ctx)
+    color_text(GREY, "Ziel:")
+    reaper.ImGui_SameLine(ctx)
+    reaper.ImGui_Text(ctx, p and p.dir or "-")
+    reaper.ImGui_SameLine(ctx)
+    if reaper.ImGui_SmallButton(ctx, "Ordner ...") and reaper.JS_Dialog_BrowseForFolder then
+      local r, f = reaper.JS_Dialog_BrowseForFolder("Zielordner für den Export", EX.dir or pq.target_dir())
+      if r == 1 and f and f ~= "" then EX.dir = f end
+    end
+    if EX.dir then
+      reaper.ImGui_SameLine(ctx)
+      if reaper.ImGui_SmallButton(ctx, "Standard") then EX.dir = nil end
+    end
+    reaper.ImGui_Separator(ctx)
+
+    -- Formatliste
+    local flags = reaper.ImGui_TableFlags_RowBg() | reaper.ImGui_TableFlags_BordersInnerH()
+    if reaper.ImGui_BeginTable(ctx, "ex_formats", 2, flags) then
+      reaper.ImGui_TableSetupColumn(ctx, "f", reaper.ImGui_TableColumnFlags_WidthStretch(), 1)
+      reaper.ImGui_TableSetupColumn(ctx, "o", reaper.ImGui_TableColumnFlags_WidthFixed(), 230 * SC)
+      for _, f in ipairs(ex.FORMATS) do
+        reaper.ImGui_TableNextRow(ctx)
+        reaper.ImGui_TableNextColumn(ctx)
+        local c, v = reaper.ImGui_Checkbox(ctx, f.label .. "##exf_" .. f.id, s[f.id])
+        if c then s[f.id] = v; ex.save_settings(s) end
+        reaper.ImGui_TableNextColumn(ctx)
+        if f.kind == "ddp" then
+          color_text(GREY, "+ PQ-Sheet" .. (pq_auto and "" or " (aus)"))
+          if s.writer == "reaper" and ex.ddp_cfg() ~= "" then
+            reaper.ImGui_SameLine(ctx)
+            if reaper.ImGui_SmallButton(ctx, "Format neu wählen") then ex.forget_ddp_cfg() end
+            if reaper.ImGui_IsItemHovered(ctx) then reaper.ImGui_SetTooltip(ctx, "Beim nächsten Export den Renderdialog zeigen, um die DDP-Einstellungen neu zu wählen.") end
+          end
+        elseif f.kind == "mp3" then
+          reaper.ImGui_AlignTextToFramePadding(ctx)
+          color_text(GREY, "Bitrate")
+          reaper.ImGui_SameLine(ctx)
+          reaper.ImGui_SetNextItemWidth(ctx, 110 * SC)
+          if reaper.ImGui_BeginCombo(ctx, "##ex_br", s.bitrate .. " kbit/s") then
+            for _, b in ipairs(ex.BITRATES) do
+              if reaper.ImGui_Selectable(ctx, b .. " kbit/s", b == s.bitrate) then s.bitrate = b; ex.save_settings(s) end
+            end
+            reaper.ImGui_EndCombo(ctx)
+          end
+          reaper.ImGui_SameLine(ctx)
+          color_text(GREY, "CBR")
+        elseif p and f.sr == p.srate and f.bits == 24 then
+          color_text(GREY, "ohne SRC")
+        end
+      end
+      reaper.ImGui_EndTable(ctx)
+    end
+
+    -- DDP-Schreiber
+    if s.ddp then
+      reaper.ImGui_AlignTextToFramePadding(ctx)
+      color_text(GREY, "DDP schreiben:")
+      reaper.ImGui_SameLine(ctx)
+      if reaper.ImGui_RadioButton(ctx, "direkt (schnell, bitgenau geprüft)##exw", s.writer ~= "reaper") then s.writer = "own"; ex.save_settings(s) end
+      if reaper.ImGui_IsItemHovered(ctx) then reaper.ImGui_SetTooltip(ctx, "IMAGE.DAT = 16/44,1-Datei von SoX als Rohdaten, Deskriptoren aus den Markern.\nNach dem Schreiben wird IMAGE.DAT gegen die SoX-Datei verglichen, CHECKSUM.MD5 liegt bei.\nCD-Text: Titel, Interpret, Songwriter, Komponist (kein Genre).") end
+      reaper.ImGui_SameLine(ctx)
+      if reaper.ImGui_RadioButton(ctx, "über REAPER##exw", s.writer == "reaper") then s.writer = "reaper"; ex.save_settings(s) end
+      if reaper.ImGui_IsItemHovered(ctx) then reaper.ImGui_SetTooltip(ctx, "REAPERs DDP-Renderer in einem temporären 44,1-kHz-Projekt (langsamer).") end
+    end
+
+    -- Optionen
+    reaper.ImGui_Spacing(ctx)
+    local c, v = reaper.ImGui_Checkbox(ctx, "Einzeltracks##ex_tr", s.tracks)
+    if c then s.tracks = v; ex.save_settings(s) end
+    if reaper.ImGui_IsItemHovered(ctx) then reaper.ImGui_SetTooltip(ctx, "Je Track eine Datei, Index 1 bis zum nächsten Index 1 (lückenlos, Pause am Ende des vorherigen Titels).\nMP3 mit ID3-Tags inkl. ISRC.") end
+    reaper.ImGui_SameLine(ctx, 0, 16 * SC)
+    c, v = reaper.ImGui_Checkbox(ctx, "Gesamtdatei##ex_wh", s.whole)
+    if c then s.whole = v; ex.save_settings(s) end
+    if reaper.ImGui_IsItemHovered(ctx) then reaper.ImGui_SetTooltip(ctx, "Ganze CD als eine Datei, ab Track 1 bis CD-Ende") end
+    reaper.ImGui_SameLine(ctx, 0, 16 * SC)
+    c, v = reaper.ImGui_Checkbox(ctx, "Ordner danach öffnen##ex_op", s.open)
+    if c then s.open = v; ex.save_settings(s) end
+
+    reaper.ImGui_AlignTextToFramePadding(ctx)
+    color_text(GREY, "SRC-Phase:")
+    for _, ph in ipairs(ex.PHASES) do
+      reaper.ImGui_SameLine(ctx)
+      if reaper.ImGui_RadioButton(ctx, ph[2] .. "##exph", s.phase == ph[1]) then s.phase = ph[1]; ex.save_settings(s) end
+    end
+    color_text(GREY, string.format("sox rate -v -s -%s  +  dither (TPDF, durchgehend, auch in Pausen)   -   REAPER-Dither aus", s.phase))
+
+    reaper.ImGui_Spacing(ctx)
+    if EX.job then
+      local job = EX.job
+      local frac = job.state == "hires" and 0 or math.min(1, (job.step or 0) / math.max(1, job.steps or 1))
+      reaper.ImGui_ProgressBar(ctx, frac, -1, 0, job.text or "")
+      if job.state == "sox" and reaper.ImGui_SmallButton(ctx, "Abbrechen") then
+        ex.cancel(); EX.job = nil; ex_status("Abgebrochen.", ORANGE)
+      end
+    else
+      if icon_text_button("ex_go", "Export starten", ic_disc, C_DDP) then ex_start() end
+      if reaper.ImGui_IsItemHovered(ctx) then reaper.ImGui_SetTooltip(ctx, "REAPER rendert einmal den Hi-Res-Master, SoX erzeugt daraus alle gewählten Formate.\nWährend REAPER rendert, reagiert das Fenster kurz nicht.") end
+    end
+    if EX.msg ~= "" then status_line(EX.msg_col or TEXT, EX.msg) end
+    local nover = ex.count_over_markers()
+    if nover > 0 and not EX.job then
+      reaper.ImGui_Spacing(ctx)
+      reaper.ImGui_AlignTextToFramePadding(ctx)
+      color_text(GREY, string.format("Over-Marker im Projekt: %d", nover))
+      reaper.ImGui_SameLine(ctx)
+      if reaper.ImGui_SmallButton(ctx, "Alle Over-Marker löschen") then
+        ex_status(ex.clear_over_markers() .. " Over-Marker gelöscht.")
+      end
     end
   end)
   reaper.ImGui_End(ctx)
@@ -1537,6 +2370,12 @@ local function loop()
     if n > 0 then say(n .. " Marker auf CD-Frame gerundet.") end
   end
 
+  if IM.job then IM.tick() end
+  if AC.running or AC.installing then AC.tick() end
+  if EX.job then
+    local okx, ex_err = pcall(ex_tick)
+    if not okx then EX.job = nil; ex_status("Export-Fehler: " .. tostring(ex_err), RED) end
+  end
   local d = lib.read()
   local global = validate(d)
 
@@ -1565,6 +2404,9 @@ local function loop()
     reaper.ImGui_End(ctx)
   end
   if ok then ok, err = pcall(draw_import, d) end
+  if ok then ok, err = pcall(draw_auto, d) end
+  if ok then ok, err = pcall(draw_check, d) end
+  if ok then ok, err = pcall(draw_export, d) end
   reaper.ImGui_PopStyleVar(ctx, nv)
   reaper.ImGui_PopStyleColor(ctx, nc)
   if pushed_font then reaper.ImGui_PopFont(ctx) end

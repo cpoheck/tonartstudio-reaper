@@ -1,5 +1,4 @@
 -- @noindex
--- Teil des Pakets "tonartstudio DDP Editor" 1.0.0 (Christian / Tonart Studio)
 -- tonartstudio_DDP_lib.lua
 -- Gemeinsame Bibliothek fuer die Tonart-DDP-Werkzeuge in REAPER.
 --
@@ -51,8 +50,9 @@ M.CDTEXT_ALBUM_KEYS = { "ALBUM", "PERFORMER", "SONGWRITER" }
 -- Undo (verschachtelbar: innere Bloecke laufen im aeusseren mit)
 ----------------------------------------------------------------------
 local depth = 0
+M.batch = false   -- true: keine eigenen Undo-Bloecke (mehrstufige Aktion setzt am Ende Undo_OnStateChange)
 function M.undo_block(name, fn)
-  if depth > 0 then return fn() end
+  if depth > 0 or M.batch then return fn() end
   depth = 1
   reaper.Undo_BeginBlock()
   reaper.PreventUIRefresh(1)
@@ -795,6 +795,146 @@ function M.waveform(ntracks, cd_end, bins)
   end
   for i = 1, bins do if peaks[i] > 1 then peaks[i] = 1 end end
   return peaks, complete
+end
+
+----------------------------------------------------------------------
+-- Auto CD-Marker (nach Samplitude-Vorbild)
+----------------------------------------------------------------------
+M.AUTO_DEFAULTS = { pre = 0.20, post = 0.50, pauses = true, cdend = true, keep_meta = true,
+                    names = true, merge = false, align = true }
+
+function M.auto_settings()
+  local o = {}
+  for k, v in pairs(M.AUTO_DEFAULTS) do
+    local s = reaper.GetExtState("TonartDDP", "auto_" .. k)
+    if s == "" then o[k] = v
+    elseif type(v) == "boolean" then o[k] = (s == "1")
+    else o[k] = tonumber(s) or v end
+  end
+  return o
+end
+
+function M.save_auto_settings(o)
+  for k, v in pairs(o) do
+    if M.AUTO_DEFAULTS[k] ~= nil then
+      local s = type(v) == "boolean" and (v and "1" or "0") or tostring(v)
+      reaper.SetExtState("TonartDDP", "auto_" .. k, s, true)
+    end
+  end
+end
+
+-- Titel aus dem Item-/Take-Namen: Dateiendung und fuehrende Nummerierung entfernen
+function M.clean_item_name(n)
+  n = tostring(n or "")
+  n = n:gsub("%.[%w]+$", "")                       -- .wav, .aif ...
+  n = n:gsub("^%s*%d+%s*[%._%-%)]+%s*", "")         -- "01 - ", "01_", "1. ", "03) "
+  n = n:gsub("^%s+", ""):gsub("%s+$", "")
+  return n
+end
+
+-- Quelle: markierte Items, sonst Items auf Spur 1. Liefert Liste {s, e, name}, Quellenbeschreibung
+function M.auto_source(merge)
+  local items, src = {}, ""
+  local nsel = reaper.CountSelectedMediaItems(0)
+  if nsel > 0 then
+    for i = 0, nsel - 1 do items[#items + 1] = reaper.GetSelectedMediaItem(0, i) end
+    src = nsel .. " markierte Items"
+  elseif reaper.CountTracks(0) > 0 then
+    local tr = reaper.GetTrack(0, 0)
+    for i = 0, reaper.CountTrackMediaItems(tr) - 1 do items[#items + 1] = reaper.GetTrackMediaItem(tr, i) end
+    src = #items .. " Items auf Spur 1"
+  end
+  local segs = {}
+  for _, it in ipairs(items) do
+    local p = reaper.GetMediaItemInfo_Value(it, "D_POSITION")
+    local l = reaper.GetMediaItemInfo_Value(it, "D_LENGTH")
+    local take = reaper.GetActiveTake(it)
+    local name = take and reaper.GetTakeName(take) or ""
+    segs[#segs + 1] = { s = p, e = p + l, name = name }
+  end
+  table.sort(segs, function(a, b) return a.s < b.s end)
+  if merge then
+    local out = {}
+    for _, g in ipairs(segs) do
+      local last = out[#out]
+      if last and g.s <= last.e + 1e-6 then
+        if g.e > last.e then last.e = g.e end
+      else
+        out[#out + 1] = { s = g.s, e = g.e, name = g.name }
+      end
+    end
+    segs = out
+  end
+  return segs, src
+end
+
+local function is_generic(title) return title == "" or title:match("^Track %d+$") ~= nil end
+
+-- Erzeugt alle Track-/Pausenmarker und das CD-Ende neu. Albummarker und sonstige Marker bleiben.
+-- Liefert info-Tabelle | nil, meldung
+function M.auto_markers(o)
+  o = o or M.auto_settings()
+  local segs, src = M.auto_source(o.merge)
+  if #segs == 0 then return nil, "Keine Items gefunden (Items markieren oder auf Spur 1 legen)." end
+  if #segs > 99 then return nil, "Mehr als 99 Tracks - abgebrochen." end
+  local d = M.read()
+  local old = d.tracks
+  local mi, mp = get_set("man_isrc"), get_set("man_perf")
+  local info = { tracks = #segs, pauses = 0, src = src, lead = nil }
+
+  M.undo_block("tonartstudio DDP: Auto CD-Marker", function()
+    -- alte Track-, Pausen- und CD-Ende-Marker entfernen
+    for _, m in ipairs(enum_all()) do
+      local c = m.name:sub(1, 1)
+      if not m.isrgn and (c == "#" or c == "!" or m.name == M.END_NAME) then
+        reaper.DeleteProjectMarker(0, m.idx, false)
+      end
+    end
+    local new_mi, new_mp = {}, {}
+    local half = 0.5 / M.FPS
+    for i, g in ipairs(segs) do
+      local tpos = M.q(math.max(0, g.s - o.pre))
+      -- Pausenmarker am Ende des vorherigen Items
+      if o.pauses and i > 1 then
+        local ppos = M.q(segs[i - 1].e + o.post)
+        local prev_t = M.q(math.max(0, segs[i - 1].s - o.pre))
+        if ppos < tpos - half and ppos > prev_t + half then
+          reaper.AddProjectMarker2(0, false, ppos, 0, "!", -1, M.COL_PAUSE)
+          info.pauses = info.pauses + 1
+        end
+      end
+      local e = { kind = "#", title = "", kv = {}, order = {}, rest = {} }
+      local ot = o.keep_meta and old[i] or nil
+      if ot then
+        e.kv, e.order, e.rest = ot.kv, ot.order, ot.rest
+        if not is_generic(ot.title or "") then e.title = ot.title end
+      end
+      if e.title == "" and o.names then e.title = M.clean_item_name(g.name) end
+      if e.title == "" then e.title = "Track " .. i end
+      local idx = reaper.AddProjectMarker2(0, false, tpos, 0, M.build(e), -1, M.COL_TRACK)
+      if ot and idx and idx >= 0 then
+        if mi[ot.idx] then new_mi[idx] = true end
+        if mp[ot.idx] then new_mp[idx] = true end
+      end
+    end
+    -- Pausenmarker bei 0 fuer Track 1
+    if M.q(math.max(0, segs[1].s - o.pre)) > half then
+      reaper.AddProjectMarker2(0, false, 0, 0, "!", -1, M.COL_PAUSE)
+    end
+    if o.cdend then
+      reaper.AddProjectMarker2(0, false, M.q(segs[#segs].e + o.post), 0, M.END_NAME, -1, M.COL_END)
+    end
+    if o.keep_meta then
+      put_set("man_isrc", new_mi)
+      put_set("man_perf", new_mp)
+    end
+    M.sync()
+    if o.align then
+      local ok, msg = M.fix_lead()
+      info.lead = ok and "ok" or msg
+    end
+  end)
+  return info
 end
 
 return M
