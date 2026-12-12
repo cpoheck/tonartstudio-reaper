@@ -100,8 +100,9 @@ def residual(x, sr, order=24):
     return e
 
 
-def impulse_fit(x, e, j, sr, order=24):
-    """Anteil der Fehlerenergie um j, den ein Impuls von 1-3 Samples erklaert (0..1)."""
+def impulse_fit(x, e, j, sr, order=24, step=False):
+    """Anteil der Fehlerenergie um j, den ein Impuls von 1-3 Samples erklaert (0..1).
+    step=True: stattdessen ein Sprung (plus Impuls an derselben Stelle)."""
     lo, hi = max(0, j - 1024), min(len(x), j + 1024)
     a = lpc(x[lo:hi], order)
     if a is None:
@@ -117,7 +118,7 @@ def impulse_fit(x, e, j, sr, order=24):
     pk = np.abs(e[j])
     starts = [t for t in range(j - 3, j + 1) if np.abs(e[t]) > pk / 3.0] or [j]
     for st in starts[:1]:
-        for w in (1, 2, 3):
+        for w in (() if step else (1, 2, 3)):
             cols = []
             for m in range(w):
                 c = np.zeros(s1 - s0)
@@ -130,6 +131,20 @@ def impulse_fit(x, e, j, sr, order=24):
             if not cols:
                 continue
             A = np.stack(cols, axis=1)
+            coef, *_ = np.linalg.lstsq(A, win, rcond=None)
+            r = win - A @ coef
+            best = max(best, 1.0 - float(np.dot(r, r)) / tot)
+        # Sprung (Schnitt ohne Blende): das Signal springt und laeuft versetzt weiter.
+        # Im Vorhersagefehler ist das die Sprungantwort des Filters, cumsum(a), danach sum(a).
+        o = st - s0
+        if step and 0 <= o < s1 - s0:
+            c = np.full(s1 - s0, float(np.sum(a)))
+            c[:o] = 0.0
+            ln = min(len(a), len(c) - o)
+            c[o:o + ln] = np.cumsum(a)[:ln]
+            imp = np.zeros(s1 - s0)
+            imp[o:o + ln] = a[:ln]
+            A = np.stack([c, imp], axis=1)
             coef, *_ = np.linalg.lstsq(A, win, rcond=None)
             r = win - A @ coef
             best = max(best, 1.0 - float(np.dot(r, r)) / tot)
@@ -184,7 +199,12 @@ def find_clicks(x, sr, sens):
         # ein Knackser ist ein Impuls (1-3 Samples): der Vorhersagefehler an der Stelle muss sich
         # fast vollstaendig durch einen solchen Impuls erklaeren lassen (Rimshot, Becken: nein)
         if impulse_fit(x, e, j, sr) < min_expl:
-            continue
+            # Schnitt-Knackser (Sprung im Signal). Ein Synth-Saegezahn springt aber in jeder Periode:
+            # also nur, wenn +-40 ms um die Stelle nichts Vergleichbares liegt.
+            far = int(0.04 * sr)
+            wide = np.concatenate([ae[max(0, j - far): j - gapc], ae[j + gapc: j + far]])
+            if (len(wide) and wide.max() * 2.0 > peak) or impulse_fit(x, e, j, sr, step=True) < min_expl:
+                continue
         last = j
         out.append((j, "Klick", "%+.0f dB" % (db(peak) - db(s_loc))))
     return out

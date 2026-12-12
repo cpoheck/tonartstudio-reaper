@@ -130,7 +130,7 @@ Der Button **Exportieren** in der Kopfzeile öffnet die Formatliste. Die Kette:
 ## Audio prüfen
 
 Der Button **Audio prüfen** in der Kopfzeile prüft die Mixe auf Spur 1 bzw. die markierten Items. Gesucht wird nach:
-- **Knackser:** kurze Impulse von 1–3 Samples, die sich nicht aus dem Signal vorhersagen lassen. Gemessen wird per linearer Prädiktion. Schlagzeug-Transienten wie Rimshot, Hi-Hat oder Becken werden ausgefiltert.
+- **Knackser:** kurze Impulse von 1–3 Samples, die sich nicht aus dem Signal vorhersagen lassen, außerdem Schnitt-Knackser, bei denen die Wellenform in einem Sample springt und versetzt weiterläuft. Sprünge, die sich periodisch wiederholen (Sägezahn-Synths), zählen nicht. Gemessen wird per linearer Prädiktion. Schlagzeug-Transienten wie Rimshot, Hi-Hat oder Becken werden ausgefiltert.
 - **Dropouts:** Pegeleinbrüche von etwa 2–120 ms mit Rückkehr. Gemeldet werden sie nur, wenn der Pegel abrupt einbricht oder zurückkommt, also innerhalb von 0,25 ms. Musikalische Lücken mit Abklingen zählen nicht, etwa abgedämpfte Noten oder kurze Pausen eines hart gepannten Instruments.
 - **Digitale Stille:** exakte Nullen mitten im Signal.
 - **Clipping / Flat-Top:** mehrere Samples auf Vollaussteuerung bzw. auf gleichem Wert bei hohem Pegel.

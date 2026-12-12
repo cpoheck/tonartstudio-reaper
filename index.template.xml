@@ -5,8 +5,8 @@
       <metadata>
         <link rel="website">https://github.com/__OWNER__/__REPO__</link>
       </metadata>
-      <version name="1.6.2" author="Christian / Tonart Studio" time="2026-12-04T18:47:51Z">
-        <changelog><![CDATA[Audio prüfen: weniger Fehlalarme bei Dropouts. Gemeldet wird nur noch, wenn der Pegel abrupt (innerhalb von 0,25 ms) einbricht oder zurückkommt; musikalische Lücken mit Abklingen (abgedämpfte Noten, kurze Pausen) zählen nicht mehr.]]></changelog>
+      <version name="1.6.3" author="Christian / Tonart Studio" time="2026-12-12T11:43:09Z">
+        <changelog><![CDATA[Audio prüfen: erkennt jetzt auch Schnitt-Knackser (Sprung in der Wellenform), ohne Fehlalarme bei Sägezahn-Synths]]></changelog>
         <source main="main">https://github.com/__OWNER__/__REPO__/raw/main/Mastering/tonartstudio_DDP/tonartstudio_DDP_Editor.lua</source>
         <source main="main" file="tonartstudio_DDP_AddPauseMarker.lua">https://github.com/__OWNER__/__REPO__/raw/main/Mastering/tonartstudio_DDP/tonartstudio_DDP_AddPauseMarker.lua</source>
         <source main="main" file="tonartstudio_DDP_AddTrackMarker.lua">https://github.com/__OWNER__/__REPO__/raw/main/Mastering/tonartstudio_DDP/tonartstudio_DDP_AddTrackMarker.lua</source>
