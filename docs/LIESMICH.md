@@ -129,9 +129,9 @@ Der Button **Audio prüfen** in der Kopfzeile prüft die Mixe auf Spur 1 bzw. di
 - **Harte Schnitte:** Item-Anfang oder -Ende mitten im Signal ohne Fade.
 - **Übergänge zwischen Items:** Wo zwei Items aneinanderstoßen oder sich überblenden, wird zusätzlich das Signal geprüft, das REAPER dort abspielt (mit Fades und Crossfades, vor dem Spur-FX). So werden auch Knackser genau am Schnitt gefunden.
 
-Die **Empfindlichkeit** stellst du auf *niedrig*, *mittel* oder *hoch*. *Hoch* findet auch leise Knackser, braucht aber etwa doppelt so lange. Zur Orientierung: *mittel* braucht ca. 2 Minuten pro Stunde Material, *hoch* ca. 5.
+Die **Empfindlichkeit** stellst du auf *niedrig*, *mittel* oder *hoch*. *Mittel* ist die Voreinstellung und für die meiste Musik richtig. *Hoch* findet auch leise Knackser und ist für leises Material gedacht (Klassik, Solo-Instrumente, Ausklänge). Bei Jazz mit viel Becken und bei akustischen Instrumenten bringt *hoch* viele Fehlalarme. *Hoch* braucht etwa doppelt so lange. Zur Orientierung: *mittel* braucht ca. 2 Minuten pro Stunde Material, *hoch* ca. 5.
 
-Gefundene Stellen werden als **Prüfmarker** gesetzt, zum Beispiel „?Klick L - +38 dB“, in Gelb. Der DDP-Export ignoriert sie. Das Fenster listet sie mit Go, Play und Pre-Roll. „erledigt“ löscht einen Marker, „Alle löschen“ alle. Solange Prüfmarker existieren, erscheint im Editor ein Hinweis.
+Gefundene Stellen werden als **Prüfmarker** gesetzt, zum Beispiel „?Klick L - -33 dBFS (+38 dB)“, in Gelb. Der erste Wert ist die Höhe des Knacksers (Amplitude des Impulses bzw. Höhe des Sprungs), der zweite, wie weit er aus dem Signal heraussticht: Abstand seines Vorhersagefehlers zu dem der Umgebung. Der zweite Wert sagt also, wie sicher der Treffer ist, nicht wie laut er ist. Der DDP-Export ignoriert sie. Das Fenster listet sie mit Go, Play und Pre-Roll. „erledigt“ löscht einen Marker, „Alle löschen“ alle. Solange Prüfmarker existieren, erscheint im Editor ein Hinweis.
 
 **Voraussetzung:** Python 3 mit **numpy** und **soundfile**. Fehlen die Pakete, legt der Button „numpy + soundfile installieren“ eine eigene Python-Umgebung unter `~/Library/Application Support/tonartstudio_DDP/venv` an und installiert sie dort. Das Homebrew-Python bleibt unangetastet (PEP 668). Die Over-Marker beim Export nutzen dieselbe Umgebung.
 

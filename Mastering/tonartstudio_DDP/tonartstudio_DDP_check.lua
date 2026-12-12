@@ -1,7 +1,7 @@
 -- @noindex
 -- tonartstudio_DDP_check.lua
 -- Audio-Prüfung: ruft tonartstudio_DDP_audiocheck.py (Python + numpy + soundfile) im Hintergrund auf
--- und setzt Prüfmarker ("?Klick L +38 dB" usw.), die der DDP-Renderer ignoriert.
+-- und setzt Prüfmarker ("?Klick L - -33 dBFS (+38 dB)" usw.), die der DDP-Renderer ignoriert.
 
 local M = {}
 local lib, decode, dir
@@ -111,7 +111,8 @@ end
 ----------------------------------------------------------------------
 -- Auftraege aus Spur 1 (oder markierten Items)
 ----------------------------------------------------------------------
-function M.jobs(use_selected)
+-- with_junctions: auch die Uebergaenge lesen und als WAV schreiben (nur beim Start, nicht je Frame)
+function M.jobs(use_selected, with_junctions)
   local items, src = {}, ""
   local nsel = reaper.CountSelectedMediaItems(0)
   if use_selected and nsel > 0 then
@@ -143,7 +144,7 @@ function M.jobs(use_selected)
       skipped = skipped + 1
     end
   end
-  for _, j in ipairs(M.junction_jobs(items)) do jobs[#jobs + 1] = j; total = total + j.length end
+  for _, j in ipairs(with_junctions and M.junction_jobs(items) or {}) do jobs[#jobs + 1] = j; total = total + j.length end
   return jobs, src, total, skipped
 end
 

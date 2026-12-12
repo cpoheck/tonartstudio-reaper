@@ -206,7 +206,9 @@ def find_clicks(x, sr, sens):
             if (len(wide) and wide.max() * 2.0 > peak) or impulse_fit(x, e, j, sr, step=True) < min_expl:
                 continue
         last = j
-        out.append((j, "Klick", "%+.0f dB" % (db(peak) - db(s_loc))))
+        # Pegel: an der ersten gestoerten Stelle ist der Vorhersagefehler gleich der Stoerung (a[0] = 1),
+        # also Amplitude des Impulses bzw. Hoehe des Sprungs. Dazu der Abstand zur Umgebung.
+        out.append((j, "Klick", "%.0f dBFS (%+.0f dB)" % (db(peak), db(peak) - db(s_loc))))
     return out
 
 

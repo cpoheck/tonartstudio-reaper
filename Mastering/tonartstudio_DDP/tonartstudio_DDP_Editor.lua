@@ -2043,9 +2043,10 @@ local function draw_check(d)
     for _, sv in ipairs({ "niedrig", "mittel", "hoch" }) do
       reaper.ImGui_SameLine(ctx)
       if reaper.ImGui_RadioButton(ctx, sv .. "##sens", AC.sens == sv) then AC.sens = sv; reaper.SetExtState(EXT, "chk_sens", sv, true) end
+      if sv == "hoch" and reaper.ImGui_IsItemHovered(ctx) then
+        reaper.ImGui_SetTooltip(ctx, "Findet auch leise Knackser, für leises Material (Klassik, Solo, Ausklänge).\nBei Becken und akustischen Instrumenten viele Fehlalarme: dort „mittel“ verwenden.\nBraucht etwa doppelt so lange.")
+      end
     end
-    reaper.ImGui_SameLine(ctx)
-    color_text(GREY, "(hoch findet leisere Knackser, braucht etwa doppelt so lange)")
 
     reaper.ImGui_Spacing(ctx)
     if AC.running then
@@ -2057,7 +2058,7 @@ local function draw_check(d)
         if not AC.py_ok then AC.msg, AC.msg_col = "Python mit numpy/soundfile wird benötigt.", RED
         elseif #jobs == 0 then AC.msg, AC.msg_col = "Keine Items mit Audiodatei gefunden.", RED
         else
-          local ok2, e2 = chk.start(AC.py, jobs, AC.checks, AC.sens)
+          local ok2, e2 = chk.start(AC.py, (chk.jobs(AC.use_sel, true)), AC.checks, AC.sens)
           if ok2 then AC.running, AC.progress, AC.started, AC.msg = true, 0, reaper.time_precise(), ""
           else AC.msg, AC.msg_col = e2, RED end
         end

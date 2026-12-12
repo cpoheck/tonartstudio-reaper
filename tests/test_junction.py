@@ -24,11 +24,11 @@ function reaper.new_array(n)
   a.table = function() local t = {} for i = 1, n do t[i] = a[i] or 0 end return t end
   return a
 end
-local TR = {}
+TR = {}
 function reaper.GetMediaItem_Track() return TR end
 function reaper.GetActiveTake(it) return it end
 function reaper.TakeIsMIDI() return false end
-function reaper.GetMediaItemTake_Source() return {} end
+function reaper.GetMediaItemTake_Source(t) return t end
 function reaper.GetMediaSourceSampleRate() return SR end
 function reaper.GetMediaSourceNumChannels() return 2 end
 function reaper.CreateTrackAudioAccessor() return {} end
@@ -38,7 +38,8 @@ function reaper.GetAudioAccessorSamples(_, sr, ch, t0, n, buf)
   for i = 1, n * ch do buf[i] = SIG[s0 * ch + i] or 0 end
   return 1
 end
-local chk = dofile(SRC .. "/tonartstudio_DDP_check.lua")
+chk = dofile(SRC .. "/tonartstudio_DDP_check.lua")
+chk.TMP = WORK .. "/junction"   -- nicht der echte Temp-Ordner: ein laufendes REAPER schreibt dort
 JOBS = chk.junction_jobs({ { pos = 0, len = CUT }, { pos = CUT, len = 1.0 } })
 JOBS_JSON = chk.encode({ jobs = JOBS, checks = { click = true, dropout = true, silence = true, clip = true, edge = true },
                          sensitivity = "mittel", out = WORK .. "/junction_out.json" })
@@ -57,6 +58,23 @@ subprocess.run([sys.executable, os.path.join(SRC, "tonartstudio_DDP_audiocheck.p
 res = json.load(open(os.path.join(WORK, "junction_out.json")))
 clicks = [f for f in res["findings"] if f["type"] == "Klick"]
 check(any(abs(f["t"] - cut) < 0.001 for f in clicks), f"Klick am Übergang gefunden: {[round(f['t'], 4) for f in clicks]}")
+
+L.execute(r'''
+-- je Frame (Anzeige im Fenster) darf nichts gelesen oder geschrieben werden, sonst ueberschreibt der Editor
+-- die Uebergangs-WAVs, waehrend Python sie liest
+local A, B = { pos = 0, len = CUT, path = "/x/a.wav" }, { pos = CUT, len = 1.0, path = "/x/b.wav" }
+TR.items = { A, B }
+reaper.CountTracks = function() return 1 end
+reaper.GetTrack = function() return TR end
+reaper.CountSelectedMediaItems = function() return 0 end
+ACC_CALLS = 0
+local orig = reaper.CreateTrackAudioAccessor
+reaper.CreateTrackAudioAccessor = function(...) ACC_CALLS = ACC_CALLS + 1 return orig(...) end
+N_FRAME = #chk.jobs(false)
+N_START = #chk.jobs(false, true)
+''')
+check(g.N_FRAME == 2 and g.N_START == 3 and g.ACC_CALLS == 1,
+      f"Übergänge nur beim Start gelesen (je Frame {g.N_FRAME} Jobs, beim Start {g.N_START}, Accessor {g.ACC_CALLS}x)")
 
 print("Übergang: alle OK" if fails == 0 else f"{fails} FEHLER")
 sys.exit(1 if fails else 0)

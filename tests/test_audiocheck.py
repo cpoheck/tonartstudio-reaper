@@ -44,7 +44,11 @@ mus = 0.15 * np.sin(2 * np.pi * 97 * t) + 0.1 * np.sin(2 * np.pi * 233 * t + 1) 
 hits = 0
 for k, at in enumerate((int(1.3 * sr), int(2.1 * sr), int(2.9 * sr))):
     x = mus.copy(); x[at:] += 0.02 * (-1) ** k
-    hits += any(abs(s - at) < 0.001 * sr for s, _, _ in ac.find_clicks(x, sr, "mittel"))
+    fc = [d for s, _, d in ac.find_clicks(x, sr, "mittel") if abs(s - at) < 0.001 * sr]
+    hits += bool(fc)
+    if fc:
+        lvl = float(fc[0].split(" dBFS")[0])
+        check(abs(lvl - 20 * np.log10(0.02)) <= 1.5, f"Pegel des Sprungs {fc[0]} (soll ca. -34 dBFS)")
 check(hits == 3, f"Sprung-Knackser erkannt {hits}/3")
 # Sägezahn-Synth springt jede Periode: kein Knackser
 t = np.arange(44100 * 4) / 44100
