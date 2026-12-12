@@ -127,6 +127,7 @@ Der Button **Audio prüfen** in der Kopfzeile prüft die Mixe auf Spur 1 bzw. di
 - **Digitale Stille:** exakte Nullen mitten im Signal.
 - **Clipping / Flat-Top:** mehrere Samples auf Vollaussteuerung bzw. auf gleichem Wert bei hohem Pegel.
 - **Harte Schnitte:** Item-Anfang oder -Ende mitten im Signal ohne Fade.
+- **Übergänge zwischen Items:** Wo zwei Items aneinanderstoßen oder sich überblenden, wird zusätzlich das Signal geprüft, das REAPER dort abspielt (mit Fades und Crossfades, vor dem Spur-FX). So werden auch Knackser genau am Schnitt gefunden.
 
 Die **Empfindlichkeit** stellst du auf *niedrig*, *mittel* oder *hoch*. *Hoch* findet auch leise Knackser, braucht aber etwa doppelt so lange. Zur Orientierung: *mittel* braucht ca. 2 Minuten pro Stunde Material, *hoch* ca. 5.
 

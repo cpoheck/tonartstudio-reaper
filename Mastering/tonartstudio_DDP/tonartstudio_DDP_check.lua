@@ -143,7 +143,75 @@ function M.jobs(use_selected)
       skipped = skipped + 1
     end
   end
+  for _, j in ipairs(M.junction_jobs(items)) do jobs[#jobs + 1] = j; total = total + j.length end
   return jobs, src, total, skipped
+end
+
+----------------------------------------------------------------------
+-- Uebergaenge zwischen Items: die Items einzeln zu pruefen reicht nicht, ein Knackser kann genau
+-- am Schnitt bzw. im Crossfade sitzen (und in den ersten/letzten ms eines Items misst der Detektor
+-- nicht). Deshalb wird um jeden Uebergang das Spursignal so gelesen, wie REAPER es abspielt
+-- (AudioAccessor: mit Fades und Crossfades, vor dem Spur-FX), und als eigene Datei mitgeprueft.
+----------------------------------------------------------------------
+M.JUNCTION_W = 0.15   -- Sekunden vor und nach dem Uebergang
+
+local function write_wav_f32(path, sr, ch, buf, n)
+  local f = io.open(path, "wb")
+  if not f then return false end
+  local bytes = n * ch * 4
+  f:write(string.pack("<c4I4c4c4I4I2I2I4I4I2I2c4I4", "RIFF", 36 + bytes, "WAVE", "fmt ", 16, 3, ch, sr,
+    sr * ch * 4, ch * 4, 32, "data", bytes))
+  local t, CH = buf.table(), 1024
+  for i = 1, n * ch, CH do
+    local hi = math.min(n * ch, i + CH - 1)
+    f:write(string.pack("<" .. string.rep("f", hi - i + 1), table.unpack(t, i, hi)))
+  end
+  f:close()
+  return true
+end
+
+function M.junction_jobs(items)
+  local out = {}
+  if not reaper.CreateTrackAudioAccessor then return out end
+  local by_tr = {}
+  for _, it in ipairs(items) do
+    local tr = reaper.GetMediaItem_Track(it)
+    local take = reaper.GetActiveTake(it)
+    if tr and take and not reaper.TakeIsMIDI(take) then
+      by_tr[tr] = by_tr[tr] or {}
+      local l = by_tr[tr]
+      l[#l + 1] = { pos = reaper.GetMediaItemInfo_Value(it, "D_POSITION"),
+                    len = reaper.GetMediaItemInfo_Value(it, "D_LENGTH"), take = take }
+    end
+  end
+  ensure_tmp()
+  for tr, l in pairs(by_tr) do
+    table.sort(l, function(a, b) return a.pos < b.pos end)
+    local acc
+    for i = 2, #l do
+      local a, b = l[i - 1], l[i]
+      local a_end = a.pos + a.len
+      if b.pos <= a_end + 0.002 then          -- stoesst an oder ueberlappt (Crossfade)
+        local src = reaper.GetMediaItemTake_Source(b.take)
+        local sr = math.floor((src and reaper.GetMediaSourceSampleRate(src) or 0) + 0.5)
+        if sr <= 0 then sr = 48000 end
+        local ch = math.min(2, math.max(1, src and reaper.GetMediaSourceNumChannels(src) or 2))
+        local t0 = math.max(0, math.min(b.pos, a_end) - M.JUNCTION_W)
+        local t1 = math.max(b.pos, a_end) + M.JUNCTION_W
+        local n = math.floor((t1 - t0) * sr)
+        acc = acc or reaper.CreateTrackAudioAccessor(tr)
+        local buf = reaper.new_array(n * ch)
+        if reaper.GetAudioAccessorSamples(acc, sr, ch, t0, n, buf) > 0 then
+          local p = string.format("%s/junction_%d.wav", M.TMP, #out + 1)
+          if write_wav_f32(p, sr, ch, buf, n) then
+            out[#out + 1] = { path = p, item_pos = t0, offset = 0, length = n / sr, rate = 1, fadein = 1, fadeout = 1 }
+          end
+        end
+      end
+    end
+    if acc then reaper.DestroyAudioAccessor(acc) end
+  end
+  return out
 end
 
 ----------------------------------------------------------------------

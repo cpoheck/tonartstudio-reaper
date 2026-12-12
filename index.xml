@@ -5,8 +5,8 @@
       <metadata>
         <link rel="website">https://github.com/cpoheck/tonartstudio-reaper</link>
       </metadata>
-      <version name="1.6.3" author="Christian / Tonart Studio" time="2026-12-12T11:43:09Z">
-        <changelog><![CDATA[Audio prüfen: erkennt jetzt auch Schnitt-Knackser (Sprung in der Wellenform), ohne Fehlalarme bei Sägezahn-Synths]]></changelog>
+      <version name="1.6.4" author="Christian / Tonart Studio" time="2026-12-12T12:11:27Z">
+        <changelog><![CDATA[Audio prüfen: Übergänge zwischen Items werden mitgeprüft, Knackser genau am Schnitt werden gefunden]]></changelog>
         <source main="main">https://github.com/cpoheck/tonartstudio-reaper/raw/main/Mastering/tonartstudio_DDP/tonartstudio_DDP_Editor.lua</source>
         <source main="main" file="tonartstudio_DDP_AddPauseMarker.lua">https://github.com/cpoheck/tonartstudio-reaper/raw/main/Mastering/tonartstudio_DDP/tonartstudio_DDP_AddPauseMarker.lua</source>
         <source main="main" file="tonartstudio_DDP_AddTrackMarker.lua">https://github.com/cpoheck/tonartstudio-reaper/raw/main/Mastering/tonartstudio_DDP/tonartstudio_DDP_AddTrackMarker.lua</source>
