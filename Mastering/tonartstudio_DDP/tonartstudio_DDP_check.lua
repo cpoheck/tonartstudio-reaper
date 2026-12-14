@@ -104,7 +104,8 @@ end
 -- nil = laeuft, true/false = fertig (Erfolg), log
 function M.install_poll()
   local d = read_file(M.TMP .. "/pipdone.txt")
-  if not d then return nil end
+  -- leer = die Shell hat die Datei angelegt, den Exit-Code aber noch nicht geschrieben: läuft noch
+  if not d or not d:find("%d") then return nil end
   return tonumber(d:match("%-?%d+")) == 0, (read_file(M.TMP .. "/pip.log") or ""):sub(-600)
 end
 
@@ -171,8 +172,22 @@ local function write_wav_f32(path, sr, ch, buf, n)
   return true
 end
 
+-- Übergänge, die der AudioAccessor nicht sauber geliefert hat (Projektzeiten), für die Meldung
+M.junction_skipped = {}
+
+-- Liefert true, wenn alle Werte plausibel sind (kein NaN/Inf, keine absurden Beträge)
+local function plausible(t)
+  for i = 1, #t do
+    local v = t[i]
+    if v ~= v or v > 16 or v < -16 then return false end
+  end
+  return true
+end
+M.plausible = plausible
+
 function M.junction_jobs(items)
   local out = {}
+  M.junction_skipped = {}
   if not reaper.CreateTrackAudioAccessor then return out end
   local by_tr = {}
   for _, it in ipairs(items) do
@@ -181,8 +196,12 @@ function M.junction_jobs(items)
     if tr and take and not reaper.TakeIsMIDI(take) then
       by_tr[tr] = by_tr[tr] or {}
       local l = by_tr[tr]
+      local src = reaper.GetMediaItemTake_Source(take)
       l[#l + 1] = { pos = reaper.GetMediaItemInfo_Value(it, "D_POSITION"),
-                    len = reaper.GetMediaItemInfo_Value(it, "D_LENGTH"), take = take }
+                    len = reaper.GetMediaItemInfo_Value(it, "D_LENGTH"), take = take,
+                    path = src and reaper.GetMediaSourceFileName(src) or "",
+                    offs = reaper.GetMediaItemTakeInfo_Value(take, "D_STARTOFFS"),
+                    rate = reaper.GetMediaItemTakeInfo_Value(take, "D_PLAYRATE") }
     end
   end
   ensure_tmp()
@@ -202,9 +221,25 @@ function M.junction_jobs(items)
         local n = math.floor((t1 - t0) * sr)
         acc = acc or reaper.CreateTrackAudioAccessor(tr)
         local buf = reaper.new_array(n * ch)
+        buf.clear()   -- new_array ist nicht genullt; was der Accessor nicht beschreibt, wäre sonst Speichermüll
         if reaper.GetAudioAccessorSamples(acc, sr, ch, t0, n, buf) > 0 then
           local p = string.format("%s/junction_%d.wav", M.TMP, #out + 1)
-          if write_wav_f32(p, sr, ch, buf, n) then
+          if not plausible(buf.table()) then
+            -- Ausweg: bei hartem Stoß (keine Überlappung, Playrate 1) ist das abgespielte Signal einfach
+            -- Ende von Item A + Anfang von Item B aus den Quelldateien; audiocheck.py setzt es zusammen
+            local gap = b.pos - a_end
+            local W = M.JUNCTION_W
+            if gap >= -0.0005 and a.rate == 1 and b.rate == 1 and a.path ~= "" and b.path ~= "" then
+              local wa = math.min(W, a.len)
+              out[#out + 1] = { path = p, item_pos = a_end - wa, offset = 0, length = wa + math.max(0, gap) + math.min(W, b.len),
+                rate = 1, fadein = 1, fadeout = 1,
+                concat = { { path = a.path, offset = a.offs + a.len - wa, length = wa },
+                           { gap = math.max(0, gap) },
+                           { path = b.path, offset = b.offs, length = math.min(W, b.len) } } }
+            else
+              M.junction_skipped[#M.junction_skipped + 1] = math.max(b.pos, a_end)
+            end
+          elseif write_wav_f32(p, sr, ch, buf, n) then
             out[#out + 1] = { path = p, item_pos = t0, offset = 0, length = n / sr, rate = 1, fadein = 1, fadeout = 1 }
           end
         end
@@ -235,7 +270,8 @@ end
 -- "running", fortschritt | "done", ergebnis | "error", meldung
 function M.poll()
   local done = read_file(M.TMP .. "/done.txt")
-  if not done then
+  -- leer = die Shell hat die Datei angelegt, den Exit-Code aber noch nicht geschrieben: läuft noch
+  if not done or not done:find("%d") then
     return "running", tonumber(read_file(M.TMP .. "/progress.txt") or "") or 0
   end
   local code = tonumber(done:match("%-?%d+")) or -1
@@ -267,7 +303,7 @@ end
 function M.set_markers(findings)
   lib.undo_block("tonartstudio DDP: Audio-Prüfung", function()
     for _, m in ipairs(lib.enum_all()) do
-      if not m.isrgn and M.is_check(m.name) and m.name:sub(1, 5) ~= "?Over" then reaper.DeleteProjectMarker(0, m.idx, false) end
+      if not m.isrgn and M.is_check(m.name) and m.name:sub(1, 5) ~= "?Over" and m.name:sub(1, 7) ~= "?Export" then reaper.DeleteProjectMarker(0, m.idx, false) end
     end
     for _, f in ipairs(findings) do
       local name = M.PREFIX .. f.type .. ((f.ch and f.ch ~= "") and (" " .. f.ch) or "") .. ((f.detail and f.detail ~= "") and (" - " .. f.detail) or "")

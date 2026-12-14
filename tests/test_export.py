@@ -109,6 +109,52 @@ print("  name:", R.markers[#R.markers].name)
 ex.set_over_markers(ev)
 check(ex.count_over_markers() == #ev, "replaced, not duplicated")
 check(ex.clear_over_markers() == #ev and ex.count_over_markers() == 0, "cleared")
+-- Audio-Prüfung der exportierten Dateien (lief im SoX-Skript mit)
+local cpf = io.open(ex.TMP .. "/check_progress.txt"); check(cpf and tonumber(cpf:read("a")) == 1, "check progress file written"); if cpf then cpf:close() end
+local pf = io.open(ex.TMP .. "/progress.txt", "w"); pf:write("3|Audio prüfen: Master\n"); pf:close()
+local cpw = io.open(ex.TMP .. "/check_progress.txt", "w"); cpw:write("0.4200"); cpw:close()
+check(math.abs((ex.poll().sub or -1) - 0.42) < 1e-9, "poll reports check progress")
+local df = io.open(ex.TMP .. "/done.txt", "w"); df:close()
+check(ex.poll().done == nil, "empty done.txt = still running")
+df = io.open(ex.TMP .. "/done.txt", "w"); df:write("0\n"); df:close()
+local cev, cn = ex.read_checks(imp.decode)
+check(cn >= 2, "export check ran on master + formats: " .. cn .. "\n" .. ex.log():sub(-500))
+for _, e in ipairs(cev) do print(string.format("  export-check %.3f %s %s [%s] master=%s", e.t, e.type, e.detail, table.concat(e.fl, "+"), tostring(e.master))) end
+local outside = 0
+for _, e in ipairs(cev) do if not (e.t > 12.9 and e.t < 14.1) then outside = outside + 1 end end
+check(outside == 0, "no export findings outside the noise burst: " .. outside)
+-- Zusammenfassung über Formate, Herkunft (Master oder neu)
+local function wj(id, t)
+  local f = io.open(ex.TMP .. "/check_" .. id .. ".json", "w"); f:write(t); f:close()
+end
+wj("master", '{"findings":[{"t":5.0,"type":"Klick","ch":"L","detail":"-33 dBFS (+37 dB)"}]}')
+wj("cd", '{"findings":[{"t":5.002,"type":"Klick","ch":"L","detail":"-33 dBFS (+36 dB)"},{"t":8.0,"type":"Klick","ch":"R","detail":"-50 dBFS (+25 dB)"}]}')
+wj("w24_48", '{"findings":[{"t":8.001,"type":"Klick","ch":"R","detail":"-51 dBFS (+25 dB)"}]}')
+os.remove(ex.TMP .. "/check_w24_96.json")
+cev = ex.read_checks(imp.decode)
+check(#cev == 2 and cev[1].master and not cev[2].master and table.concat(cev[2].fl, "+") == "44,1+48", "export findings merged")
+ex.set_check_markers(cev)
+ex.set_check_markers(cev)
+local names = {}
+for _, m in ipairs(R.markers) do if m.name:sub(1, 7) == "?Export" then names[#names + 1] = m.name end end
+table.sort(names)
+check(#names == 2 and names[1] == "?Export Klick L - schon im Master: -33 dBFS (+37 dB)"
+  and names[2] == "?Export Klick R - neu in 44,1 + 48: -50 dBFS (+25 dB)", "export markers: " .. table.concat(names, " | "))
+-- Abhören: welche Exportdatei deckt welche Stelle ab
+local nf = ex.new_formats("Export Klick R - neu in 44,1 + 48: -50 dBFS (+25 dB)")
+check(#nf == 2 and nf[1] == "44,1" and nf[2] == "48", "formats from marker name: " .. table.concat(nf, "|"))
+check(#ex.new_formats("Export Klick L - schon im Master: -33 dBFS") == 0, "no formats for master findings")
+s.w24_96 = true
+ex.remember_files(p, s)
+local fp, off = ex.export_file("96", 15.0)
+check(fp == p.dir .. "/WAV 24-96/" .. p.name .. ".wav" and math.abs(off - 13.0) < 1e-6, "export whole file for 96 @15 s: " .. tostring(fp) .. " " .. tostring(off))
+s.whole = false
+ex.remember_files(p, s)
+fp, off = ex.export_file("96", 15.0)
+check(fp == p.dir .. "/WAV 24-96/02 Zwei Teil B.wav" and math.abs(off - 3.0) < 1e-6, "export track file for 96 @15 s: " .. tostring(fp) .. " " .. tostring(off))
+fp, off = ex.export_file("44,1", 15.0)
+check(fp == ex.TMP .. "/cd_full.wav" and math.abs(off - 15.0) < 1e-6, "cd file kept with DDP: " .. tostring(fp))
+check(ex.export_file("88,2", 15.0) == nil, "no file for format not exported")
 local chk2 = 0 for _, m in ipairs(R.markers) do if m.name == "?Klick L" then chk2 = 1 end end
 check(chk2 == 1, "audio-check marker untouched")
 print(fails == 0 and "ALL OK" or (fails .. " FAILURES"))

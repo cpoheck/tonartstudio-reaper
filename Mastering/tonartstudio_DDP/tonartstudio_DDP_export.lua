@@ -51,10 +51,10 @@ M.PHASES = { { "L", "linear" }, { "I", "intermediär" }, { "M", "minimal" } }
 
 M.DEFAULTS = {
   ddp = true, w16_44 = false, w24_44 = false, w24_48 = true, w24_88 = false, w24_96 = true, mp3 = true,
-  bitrate = 256, phase = "L", tracks = true, whole = false, open = true,
+  bitrate = 256, phase = "L", tracks = true, whole = false, open = true, check = true,
 }
 
-local BOOL_KEYS = { "ddp", "w16_44", "w24_44", "w24_48", "w24_88", "w24_96", "mp3", "tracks", "whole", "open" }
+local BOOL_KEYS = { "ddp", "w16_44", "w24_44", "w24_48", "w24_88", "w24_96", "mp3", "tracks", "whole", "open", "check" }
 
 function M.settings()
   local s = {}
@@ -270,7 +270,7 @@ function M.build_script(p, s, sox, lame)
   add("SOX=" .. sh(sox))
   if lame then add("LAME=" .. sh(lame)) end
   add('fail() { echo "FEHLER bei: $1" >> "$T/sox.log"; echo 1 > "$T/done.txt"; exit 1; }')
-  add('rm -f "$T/done.txt" "$T/cd_ready.txt" "$T"/overs_*.json; : > "$T/sox.log"')
+  add('rm -f "$T/done.txt" "$T/cd_ready.txt" "$T"/overs_*.json "$T"/check_*.json; : > "$T/sox.log"')
   local custom_py = reaper.GetExtState(EXT, "py_path")
   local venv_py = (os.getenv("HOME") or "") .. "/Library/Application Support/tonartstudio_DDP/venv/bin/python3"
   if custom_py ~= "" then add("PY=" .. sh(custom_py) .. ";")
@@ -280,6 +280,32 @@ function M.build_script(p, s, sox, lame)
   local src = sh(p.hires)
   local ph = s.phase
   local cd = M.TMP .. "/cd_full.wav"
+
+  -- Audio prüfen (Knackser usw.) auf den fertigen Dateien: Master und jede gewandelte Gesamtdatei.
+  -- Ein Fehler der Prüfung bricht den Export nicht ab.
+  local audit = function() end
+  if s.check then
+    add('PYC="$PY"; if [ -n "$PYC" ] && ! "$PYC" -c "import numpy, soundfile" 2>/dev/null; then PYC=""; fi')
+    add('[ -n "$PYC" ] || echo "Audio-Prüfung übersprungen: Python mit numpy/soundfile fehlt" >> "$T/sox.log"')
+    add("CHECK=" .. sh((script_dir or "") .. "tonartstudio_DDP_audiocheck.py"))
+    local sens = reaper.GetExtState(EXT, "chk_sens")
+    if sens == "" then sens = "mittel" end
+    local function js(x) return '"' .. tostring(x):gsub('[%c"\\]', function(c) return string.format("\\u%04x", c:byte()) end) .. '"' end
+    audit = function(id, label, path)
+      steps = steps + 1
+      local cfg = string.format('{"jobs":[{"path":%s,"item_pos":0,"offset":0,"length":%.6f,"rate":1,"fadein":1,"fadeout":1}],'
+        .. '"checks":{"click":true,"dropout":true,"silence":true,"clip":%s,"edge":false},"sensitivity":%s,"out":%s,"progress":%s}',
+        js(path), p.endpos, id == "master" and "true" or "false", js(sens), js(M.TMP .. "/check_" .. id .. ".json"),
+        js(M.TMP .. "/check_progress.txt"))
+      -- Clipping nach dem SRC melden schon die Over-Marker (genauer), hier nur im Master
+      add('if [ -n "$PYC" ]; then')
+      add(string.format("  echo %s > \"$T/progress.txt\"", sh(steps .. "|Audio prüfen: " .. label)))
+      add("  printf '%s' " .. sh(cfg) .. " > \"$T/check_in.json\"; rm -f \"$T/check_progress.txt\"")
+      add('  "$PYC" "$CHECK" "$T/check_in.json" >/dev/null 2>>"$T/sox.log" || echo ' .. sh("Audio-Prüfung fehlgeschlagen: " .. label) .. ' >> "$T/sox.log"')
+      add("fi")
+    end
+    audit("master", "Master", p.hires)
+  end
 
   -- Wandlung; meldet SoX Clipping, sucht ein zweiter Durchgang (Float, mit Headroom) die Stellen
   local function convert(f, out)
@@ -303,6 +329,7 @@ function M.build_script(p, s, sox, lame)
   if need_cd then
     convert({ id = "cd", label = "16 Bit / 44,1 kHz", sr = 44100, bits = 16 }, cd)
     add('echo 1 > "$T/cd_ready.txt"')
+    audit("cd", "16 Bit / 44,1 kHz", cd)
     if s.ddp and s.writer ~= "reaper" and p.ddp_order then
       local dirq = sh(p.image_dir)
       step("DDP: IMAGE.DAT schreiben", "\"$SOX\" -D " .. sh(cd) .. " -t raw -e signed-integer -b 16 -L -c 2 " .. sh(p.image_dir .. "/IMAGE.DAT")
@@ -329,6 +356,7 @@ function M.build_script(p, s, sox, lame)
       else
         full = M.TMP .. "/" .. f.id .. "_full.wav"
         convert(f, full)
+        audit(f.id, f.label, full)
       end
       if s.whole then
         step(f.label .. ": Gesamtdatei", "\"$SOX\" " .. sh(full) .. " " .. sh(dir .. "/" .. p.name .. ".wav")
@@ -391,8 +419,13 @@ function M.poll()
     st.step, st.text = tonumber(n), t
   end
   st.cd_ready = exists(M.TMP .. "/cd_ready.txt")
+  -- Fortschritt innerhalb einer Audio-Prüfung (0..1), damit man sieht, dass sich etwas tut
+  if st.text and st.text:find("^Audio prüfen") then
+    st.sub = tonumber((read_file(M.TMP .. "/check_progress.txt") or ""):match("[%d%.]+") or "") or 0
+  end
   local d = read_file(M.TMP .. "/done.txt")
-  if d then st.done = tonumber(d:match("%-?%d+")) == 0 end
+  -- leer = die Shell hat die Datei angelegt, den Exit-Code aber noch nicht geschrieben: läuft noch
+  if d and d:find("%d") then st.done = tonumber(d:match("%-?%d+")) == 0 end
   return st
 end
 
@@ -481,6 +514,133 @@ function M.set_over_markers(ev)
       local name = string.format("%s %s %s %s dB, %d Sample%s", M.OVER_PREFIX, table.concat(e.fl, " + "), e.ch,
         db, e.n, e.n == 1 and "" or "s")
       reaper.AddProjectMarker2(0, false, e.t, 0, name, -1, over_col())
+    end
+  end)
+end
+
+----------------------------------------------------------------------
+-- Audio-Prüfung der exportierten Dateien
+----------------------------------------------------------------------
+M.CHECK_PREFIX = "?Export"
+local CHECK_IDS = { "master", "cd", "w24_44", "w24_48", "w24_88", "w24_96" }
+local CHECK_LABELS = { master = "Master", cd = "44,1", w24_44 = "44,1/24", w24_48 = "48", w24_88 = "88,2", w24_96 = "96" }
+
+-- Liefert Ereignisse { t, type, ch, detail, fl = {Formate}, master = bool } und die Anzahl geprüfter Dateien.
+-- Gleiche Fehlerart innerhalb von 50 ms in mehreren Dateien = eine Stelle (so fasst auch audiocheck.py zusammen).
+function M.read_checks(decode)
+  local all, n = {}, 0
+  for _, id in ipairs(CHECK_IDS) do
+    local txt = read_file(M.TMP .. "/check_" .. id .. ".json")
+    local ok, r = pcall(decode, txt or "")
+    if ok and type(r) == "table" and r.findings then
+      n = n + 1
+      for _, f in ipairs(r.findings) do
+        all[#all + 1] = { t = f.t, type = f.type, ch = f.ch or "", detail = f.detail or "", fmt = CHECK_LABELS[id], master = id == "master" }
+      end
+    end
+  end
+  table.sort(all, function(a, b) return a.t < b.t end)
+  local ev = {}
+  for _, e in ipairs(all) do
+    local hit
+    for i = #ev, 1, -1 do
+      if e.t - ev[i].t >= 0.05 then break end
+      if ev[i].type == e.type then hit = ev[i] break end
+    end
+    if hit then
+      if not hit.fmts[e.fmt] then hit.fmts[e.fmt] = true; hit.fl[#hit.fl + 1] = e.fmt end
+      hit.master = hit.master or e.master
+      if #e.ch > #hit.ch then hit.ch = e.ch end
+    else
+      ev[#ev + 1] = { t = e.t, type = e.type, ch = e.ch, detail = e.detail, fmts = { [e.fmt] = true }, fl = { e.fmt }, master = e.master }
+    end
+  end
+  return ev, n
+end
+
+-- Welche exportierte Datei deckt welchen Zeitbereich ab? Gemerkt im Projekt, damit sich Stellen,
+-- die erst durch den Export entstanden sind, aus der Exportdatei abhören lassen.
+-- Zeile: Formatlabel \t Beginn (Projektzeit) \t Ende \t Pfad
+function M.remember_files(p, s)
+  local L = {}
+  local function add(label, a, b, path) L[#L + 1] = string.format("%s\t%.6f\t%.6f\t%s", label, a, b, path) end
+  local cdlabel = CHECK_LABELS.cd
+  if s.ddp and exists(M.TMP .. "/cd_full.wav") then add(cdlabel, 0, p.endpos, M.TMP .. "/cd_full.wav") end
+  for _, f in ipairs(M.FORMATS) do
+    if f.kind == "wav" and s[f.id] then
+      local label = f.id == "w16_44" and cdlabel or CHECK_LABELS[f.id]
+      local dir = p.dir .. "/" .. f.dir
+      if s.whole then add(label, p.tracks[1].start, p.endpos, dir .. "/" .. p.name .. ".wav") end
+      if s.tracks then for _, tr in ipairs(p.tracks) do add(label, tr.start, tr.stop, dir .. "/" .. tr.file .. ".wav") end end
+    end
+  end
+  reaper.SetProjExtState(0, EXT, "exp_files", table.concat(L, "\n"))
+end
+
+-- liefert pfad, sekunde_in_der_datei (oder nil) für Format label und Projektzeit t
+function M.export_file(label, t)
+  local _, v = reaper.GetProjExtState(0, EXT, "exp_files")
+  for line in (v or ""):gmatch("[^\n]+") do
+    local l, a, b, path = line:match("^([^\t]*)\t([^\t]*)\t([^\t]*)\t(.*)$")
+    a, b = tonumber(a), tonumber(b)
+    if l == label and a and t >= a and t < b and exists(path) then return path, t - a end
+  end
+end
+
+-- Formate aus einem Markernamen „Export Klick L - neu in 44,1 + 48: …“
+function M.new_formats(name)
+  local fl = name:match("neu in (.-):") or name:match("neu in (.*)$")
+  local out = {}
+  if fl then for x in fl:gmatch("[^+]+") do out[#out + 1] = x:match("^%s*(.-)%s*$") end end
+  return out
+end
+
+-- Ausschnitt einer Datei abspielen: SWS-Preview (REAPERs Audiogerät), sonst SoX auf den Standardausgang
+local preview, preview_src
+function M.stop_preview()
+  if preview and reaper.CF_Preview_Stop then reaper.CF_Preview_Stop(preview) end
+  if preview_src then reaper.PCM_Source_Destroy(preview_src) end
+  preview, preview_src = nil, nil
+  os.execute("pkill -f " .. sh(M.TMP .. "/preview.sh") .. " >/dev/null 2>&1")
+end
+function M.play_excerpt(path, from, len, sox)
+  M.stop_preview()
+  from = math.max(0, from)
+  if reaper.CF_CreatePreview then
+    local src = reaper.PCM_Source_CreateFromFile(path)
+    if not src then return nil, "Datei nicht lesbar." end
+    preview, preview_src = reaper.CF_CreatePreview(src), src
+    reaper.CF_Preview_SetValue(preview, "D_POSITION", from)
+    reaper.CF_Preview_Play(preview)
+    local stop_at, p = reaper.time_precise() + len, preview
+    local function watch()
+      if preview ~= p then return end
+      if reaper.time_precise() >= stop_at then M.stop_preview() else reaper.defer(watch) end
+    end
+    reaper.defer(watch)
+    return true
+  end
+  if not sox then return nil, "Zum Abhören wird SWS oder SoX benötigt." end
+  mkdir(M.TMP)
+  write_file(M.TMP .. "/preview.sh", PATHS .. sh(sox) .. " -q " .. sh(path) .. " -d trim " .. string.format("%.4f %.4f", from, len) .. "\n")
+  reaper.ExecProcess("/bin/sh " .. M.TMP .. "/preview.sh", -1)
+  return true
+end
+
+local CHECK_COL
+function M.set_check_markers(ev)
+  if not CHECK_COL then CHECK_COL = reaper.ColorToNative(235, 140, 40) | 0x1000000 end
+  lib.undo_block("tonartstudio DDP: Export prüfen", function()
+    for _, m in ipairs(lib.enum_all()) do
+      if not m.isrgn and m.name:sub(1, #M.CHECK_PREFIX) == M.CHECK_PREFIX then reaper.DeleteProjectMarker(0, m.idx, false) end
+    end
+    for _, e in ipairs(ev) do
+      local where
+      if e.master then where = "schon im Master"
+      else where = "neu in " .. table.concat(e.fl, " + ") end
+      local name = string.format("%s %s%s - %s%s", M.CHECK_PREFIX, e.type, e.ch ~= "" and (" " .. e.ch) or "",
+        where, e.detail ~= "" and (": " .. e.detail) or "")
+      reaper.AddProjectMarker2(0, false, e.t, 0, name, -1, CHECK_COL)
     end
   end)
 end

@@ -1972,6 +1972,11 @@ local function ac_tick()
       local extra = ""
       if res.errors and #res.errors > 0 then extra = "  Nicht lesbar: " .. table.concat(res.errors, "; ") end
       if res.truncated then extra = extra .. "  (Liste auf 500 begrenzt)" end
+      if #chk.junction_skipped > 0 then
+        local ts = {}
+        for _, t in ipairs(chk.junction_skipped) do ts[#ts + 1] = lib.fmt_cd(t) end
+        extra = extra .. "  Übergang nicht prüfbar (REAPER lieferte ungültige Samples): " .. table.concat(ts, ", ")
+      end
       AC.msg = (n == 0 and "Keine Auffälligkeiten gefunden." or (n .. " Stellen markiert.")) .. extra
       AC.msg_col = n == 0 and GREEN or ORANGE
     else
@@ -2093,6 +2098,22 @@ local function draw_check(d)
           reaper.ImGui_TableNextColumn(ctx); reaper.ImGui_AlignTextToFramePadding(ctx); reaper.ImGui_Text(ctx, lib.fmt_cd(m.pos))
           reaper.ImGui_TableNextColumn(ctx); reaper.ImGui_Text(ctx, tostring(current_track(d, m.pos)))
           reaper.ImGui_TableNextColumn(ctx); color_text(ORANGE, m.name)
+          -- erst durch den Export entstanden: im Master nicht zu hören, also aus der Exportdatei abspielen
+          local nf = ex.new_formats(m.name)
+          if #nf > 0 then
+            reaper.ImGui_SameLine(ctx)
+            if reaper.ImGui_SmallButton(ctx, "Export ▶") then
+              local path, off
+              for _, l in ipairs(nf) do path, off = ex.export_file(l, m.pos); if path then break end end
+              if not path then AC.msg, AC.msg_col = "Exportdatei zu dieser Stelle nicht gefunden (verschoben oder gelöscht?).", RED
+              else
+                if not EX.sox then EX.sox = ex.find_tools() end
+                local okp, ep = ex.play_excerpt(path, off - 2, 4, EX.sox)
+                if not okp then AC.msg, AC.msg_col = ep, RED end
+              end
+            end
+            if reaper.ImGui_IsItemHovered(ctx) then reaper.ImGui_SetTooltip(ctx, "Stelle aus der exportierten Datei abspielen (2 s davor, 4 s lang).\nIm Master ist sie nicht zu hören, sie ist erst durch SRC/Dither entstanden.") end
+          end
           reaper.ImGui_TableNextColumn(ctx); transport_buttons("ck" .. m.idx, m.pos)
           reaper.ImGui_TableNextColumn(ctx)
           if reaper.ImGui_SmallButton(ctx, "erledigt") then remove = m.idx end
@@ -2138,7 +2159,24 @@ local function ex_finish(ok, m)
     lines[#lines + 1] = "SoX hat nach der Wandlung geclippt, die Stellen ließen sich nicht bestimmen (Python 3 mit numpy fehlt, oder nur Dither an 0 dBFS):"
     for i = 1, math.min(#clips, 6) do lines[#lines + 1] = "   " .. clips[i] end
   end
-  ex_status(table.concat(lines, "\n"), (#clips > 0 or #ev > 0) and ORANGE or GREEN)
+  local new = 0
+  ex.remember_files(job.p, EX.s)
+  if EX.s.check then
+    local cev, cn = ex.read_checks(imp.decode)
+    if cn == 0 then
+      lines[#lines + 1] = "Audio-Prüfung der Dateien nicht gelaufen (Python mit numpy/soundfile fehlt, siehe „Audio prüfen“)."
+    else
+      ex.set_check_markers(cev)
+      local old = 0
+      for _, e in ipairs(cev) do if e.master then old = old + 1 else new = new + 1 end end
+      if #cev == 0 then
+        lines[#lines + 1] = string.format("Audio-Prüfung: %d Datei(en) geprüft, keine Auffälligkeiten.", cn)
+      else
+        lines[#lines + 1] = string.format("Audio-Prüfung: %d Stelle(n) neu durch den Export, %d schon im Master. Marker „?Export …“ in Orange.", new, old)
+      end
+    end
+  end
+  ex_status(table.concat(lines, "\n"), (#clips > 0 or #ev > 0 or new > 0) and ORANGE or GREEN)
   say("Export fertig: " .. job.p.dir, GREEN)
   if EX.s.open then os.execute("open " .. "'" .. job.p.dir:gsub("'", "'\\''") .. "'") end
 end
@@ -2159,7 +2197,8 @@ local function ex_tick()
     job.state, job.t0 = "sox", reaper.time_precise()
   elseif job.state == "sox" then
     local st = ex.poll()
-    job.step, job.text = st.step or 0, st.text or "SoX startet ..."
+    if st.step ~= job.step then job.step_t0 = reaper.time_precise() end
+    job.step, job.text, job.sub = st.step or 0, st.text or "SoX startet ...", st.sub
     if s.ddp and s.writer == "reaper" and not job.ddp_done and st.cd_ready then
       job.ddp_done = true
       job.text = "DDP wird geschrieben ..."
@@ -2316,6 +2355,10 @@ local function draw_export(d)
     reaper.ImGui_SameLine(ctx, 0, 16 * SC)
     c, v = reaper.ImGui_Checkbox(ctx, "Ordner danach öffnen##ex_op", s.open)
     if c then s.open = v; ex.save_settings(s) end
+    reaper.ImGui_SameLine(ctx, 0, 16 * SC)
+    c, v = reaper.ImGui_Checkbox(ctx, "Dateien auf Knackser prüfen##ex_ck", s.check)
+    if c then s.check = v; ex.save_settings(s) end
+    if reaper.ImGui_IsItemHovered(ctx) then reaper.ImGui_SetTooltip(ctx, "Prüft den Hi-Res-Master und jede gewandelte Gesamtdatei (vor dem Aufteilen) auf Knackser,\nDropouts, digitale Stille und Clipping, mit der Empfindlichkeit aus „Audio prüfen“.\nMarker „?Export …“ sagen, ob eine Stelle schon im Master war oder erst durch SRC/Dither entstanden ist.\nKostet Zeit: je Format etwa 2 Minuten pro Stunde Material (mittel).") end
 
     reaper.ImGui_AlignTextToFramePadding(ctx)
     color_text(GREY, "SRC-Phase:")
@@ -2329,7 +2372,18 @@ local function draw_export(d)
     if EX.job then
       local job = EX.job
       local frac = job.state == "hires" and 0 or math.min(1, (job.step or 0) / math.max(1, job.steps or 1))
-      reaper.ImGui_ProgressBar(ctx, frac, -1, 0, job.text or "")
+      local label = job.text or ""
+      local now = reaper.time_precise()
+      local function mmss(t) t = math.floor(t + 0.5) return string.format("%d:%02d", t // 60, t % 60) end
+      if job.sub then
+        -- Prüfung läuft linear durch die Datei: Restzeit aus dem bisherigen Tempo, erst ab 5 % und 3 s
+        frac = math.min(1, ((job.step or 1) - 1 + job.sub) / math.max(1, job.steps or 1))
+        local el = now - (job.step_t0 or now)
+        label = string.format("%s  -  %d %%", label, math.floor(job.sub * 100))
+        if job.sub >= 0.05 and el >= 3 then label = label .. ", noch ca. " .. mmss(el * (1 - job.sub) / job.sub) end
+      end
+      if job.t0 then label = label .. "   (" .. mmss(now - job.t0) .. ")" end
+      reaper.ImGui_ProgressBar(ctx, frac, -1, 0, label)
       if job.state == "sox" and reaper.ImGui_SmallButton(ctx, "Abbrechen") then
         ex.cancel(); EX.job = nil; ex_status("Abgebrochen.", ORANGE)
       end

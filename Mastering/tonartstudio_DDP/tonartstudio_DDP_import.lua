@@ -212,7 +212,8 @@ end
 -- Liefert "running" | "done", result | "error", meldung
 function M.poll()
   local done = read_file(M.TMP .. "/done.txt")
-  if not done then return "running" end
+  -- leer = die Shell hat die Datei angelegt, den Exit-Code aber noch nicht geschrieben: läuft noch
+  if not done or not done:find("%d") then return "running" end
   local code = tonumber(done:match("%-?%d+")) or -1
   local out = read_file(M.TMP .. "/out.json") or ""
   if code ~= 0 then

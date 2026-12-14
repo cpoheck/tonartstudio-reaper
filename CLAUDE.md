@@ -20,7 +20,7 @@ Alle Skripte liegen in `Mastering/tonartstudio_DDP/`. Jede Datei beginnt mit `--
 | `tonartstudio_DDP_lib.lua` | Kern: Marker lesen und schreiben, CD-Frame-Raster, ISRC- und UPC-Logik, CD-Text-Prüfung, Auto-Artist und Auto-ISRC (`sync`), Ripple (`shift_after`), CD-Ende, Auto-Marker aus Items, Waveform-Peaks |
 | `tonartstudio_DDP_import.lua` | Labelcopy über Claude Code headless (`claude -p … --output-format json`, Pro-Abo, keine API), JSON-Decoder, Übernahme in die Marker |
 | `tonartstudio_DDP_mix.lua` | Mix-Import aus einem Ordner: Dateinamen parsen (Nummer, Revision R01/V2, Datum), Zuordnung zu den Labelcopy-Titeln, Platzieren auf Spur 1 |
-| `tonartstudio_DDP_check.lua` + `tonartstudio_DDP_audiocheck.py` | Audio prüfen. Findet Klicks (LPC-Residuum plus Impuls- bzw. Sprungmodell), Dropouts (nur abrupte Einbrüche), digitale Stille, Clipping/Flat-Top und harte Schnitte; Item-Übergänge werden über den Track-AudioAccessor als eigene WAV mitgeprüft (`junction_jobs`). Ergebnisse werden zu `?`-Prüfmarkern. Python läuft in einem eigenen venv unter `~/Library/Application Support/tonartstudio_DDP/venv`, weil Homebrew-Python nach PEP 668 kein pip erlaubt. |
+| `tonartstudio_DDP_check.lua` + `tonartstudio_DDP_audiocheck.py` | Audio prüfen. Findet Klicks (LPC-Residuum plus Impuls- bzw. Sprungmodell), Dropouts (nur abrupte Einbrüche), digitale Stille, Clipping/Flat-Top und harte Schnitte; Item-Übergänge werden über den Track-AudioAccessor als eigene WAV mitgeprüft (`junction_jobs`); liefert der Accessor Müll (beobachtet: nicht beschriebener Puffer, NaN), setzt `audiocheck.py` harte Stöße aus den Quelldateien zusammen (`concat`). Ergebnisse werden zu `?`-Prüfmarkern. Python läuft in einem eigenen venv unter `~/Library/Application Support/tonartstudio_DDP/venv`, weil Homebrew-Python nach PEP 668 kein pip erlaubt. |
 | `tonartstudio_DDP_pq.lua` | PQ-Sheet als HTML und TXT; gerundete Längen werden nach dem Largest-Remainder-Verfahren verteilt, damit sie sich zur Gesamtzeit summieren |
 | `tonartstudio_DDP_export.lua` | Export-Kette (siehe unten) und Over-Marker |
 | `tonartstudio_DDP_overs.py` | Findet Intersample-Overs nach dem SRC (nur numpy) |
@@ -34,7 +34,7 @@ Alle Skripte liegen in `Mastering/tonartstudio_DDP/`. Jede Datei beginnt mit `--
 - `!`: Pause, Index 0 des folgenden Tracks
 - `@ALBUM=..|PERFORMER=..|SONGWRITER=..|UPC=..|GENRE=..|LANGUAGE=..`: Albummarker
 - `CD END`: eigener Marker für das Programmende (Lead-out)
-- `?…`: Prüfmarker (Audio prüfen). `?Over …` sind die Over-Marker vom Export. Beide werden vom DDP ignoriert.
+- `?…`: Prüfmarker (Audio prüfen). `?Over …` sind die Over-Marker vom Export, `?Export …` die Prüfmarker der exportierten Dateien. Alle werden vom DDP ignoriert.
 
 Feste Regeln: Positionen liegen im CD-Frame-Raster (1/75 s, `lib.q`). Track 1 liegt immer bei genau
 2,000 s (`FIRST_START`), die Pause von Track 1 bei 0. Projektzeit 0 ist der Beginn des DDP-Images.
@@ -47,6 +47,7 @@ Feste Regeln: Positionen liegen im CD-Frame-Raster (1/75 s, `lib.q`). Track 1 li
    - Einzeltracks laufen samplegenau von Index 1 bis zum nächsten Index 1 (Pause am Ende des vorherigen Titels), der letzte bis CD-Ende.
    - MP3 entsteht aus der 16/44,1-Datei über LAME (CBR, `-q 0`, ID3 mit TSRC und TCOM).
    - Meldet SoX Clipping, läuft eine zweite Wandlung in Float mit 6 dB Headroom ohne Dither, und `overs.py` sucht die Stellen. Ergebnis sind rote `?Over`-Marker.
+   - Option „Dateien auf Knackser prüfen“ (`ex_check`, Standard an): `audiocheck.py` läuft im Skript über den Hi-Res-Master und jede gewandelte Gesamtdatei (`check_<id>.json`, Clipping nur im Master). `read_checks` fasst gleiche Typen innerhalb 50 ms über Formate zusammen; orange `?Export …`-Marker mit „schon im Master“ bzw. „neu in …“. Prüffehler brechen den Export nicht ab. Abhören von „neu in …“: `remember_files` schreibt ProjExtState `exp_files` (Label, Bereich, Pfad), „Export ▶“ spielt per SWS `CF_CreatePreview`, sonst `sox -d`.
 3. DDP direkt: `IMAGE.DAT` sind die Rohdaten der SoX-16/44,1-Datei, bis Lead-out getrimmt bzw. mit Nullen aufgefüllt. Die Deskriptoren kommen aus `ddpwrite.lua`. Danach vergleicht Lua `IMAGE.DAT` Byte für Byte mit der WAV; `CHECKSUM.MD5` wird mitgeschrieben. Alternativ bleibt „über REAPER“ wählbar (temporäres 44,1-kHz-Projekt, gemerkter `RENDER_FORMAT` in ExtState `ddp_cfg`).
 
 ### Entscheidungen beim DDP-Schreiber
@@ -59,7 +60,7 @@ Feste Regeln: Positionen liegen im CD-Frame-Raster (1/75 s, `lib.q`). Track 1 li
 ## Zustand
 
 - ExtState-Sektion `TonartDDP`: Einstellungen wie `ex_*`, `pq_*`, `auto_*`, `preroll`, `py_path`, `claude_path`, `ddp_cfg`, `ripple*`, `mix_gap`, `part_*`, `chk_sens`.
-- ProjExtState `TonartDDP`: `mixdir`, `wave_tracks`, `init` sowie die Manuell-Flags für Artist und ISRC (`man_isrc`, `man_perf`).
+- ProjExtState `TonartDDP`: `mixdir`, `wave_tracks`, `init`, `exp_files` sowie die Manuell-Flags für Artist und ISRC (`man_isrc`, `man_perf`).
 - Temp-Ordner: `/tmp/tonartstudio_ddp_{import,check,export}`.
 - Undo: `lib.undo_block` ist reentrant. Bei mehrstufigen Jobs unterdrückt `lib.batch = true` die einzelnen Undo-Blöcke; am Ende kommt ein `Undo_OnStateChange`.
 
@@ -94,6 +95,7 @@ sh tools/dev_link.sh                      # Repo-Skriptordner nach REAPER verlin
   - der JS-Ordnerdialog im Export-Fenster
   - der Labelcopy-Import über echtes `claude -p`
   - Genre-Schreibweise und 13-stellige EAN beim REAPER-DDP-Weg
+  - „Export ▶“ (SWS-Preview bzw. `sox -d`) und der Fortschritt beim Prüfen im Export
 - Audio prüfen:
   - Fehlalarme bei Dropouts (2 ms, -32 dB, einzelner Kanal) sind seit 1.6.2 nur theoretisch behoben; die Originalstellen sind nicht nachgestellt.
   - Trefferquote Klicks: -20 dBFS 30–33 von 40, -30 dBFS 23–25 von 25, -40 dBFS 4 von 25. Bisher keine Fehlalarme.

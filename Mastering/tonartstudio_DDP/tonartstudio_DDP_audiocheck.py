@@ -101,6 +101,13 @@ def residual(x, sr, order=24):
 
 
 def impulse_fit(x, e, j, sr, order=24, step=False):
+    try:
+        return _impulse_fit(x, e, j, sr, order, step)
+    except (np.linalg.LinAlgError, ValueError, FloatingPointError):
+        return 0.0   # Stelle nicht modellierbar: lieber verwerfen als die ganze Prüfung abbrechen
+
+
+def _impulse_fit(x, e, j, sr, order=24, step=False):
     """Anteil der Fehlerenergie um j, den ein Impuls von 1-3 Samples erklaert (0..1).
     step=True: stattdessen ein Sprung (plus Impuls an derselben Stelle)."""
     lo, hi = max(0, j - 1024), min(len(x), j + 1024)
@@ -316,6 +323,29 @@ def group(findings, sr, gap_s=0.05):
     return out
 
 
+def build_concat(j):
+    """Übergang aus den Quelldateien zusammensetzen: Teile [{path, offset, length} | {gap}] -> WAV in j["path"]."""
+    parts, sr, ch = [], None, None
+    for seg in j["concat"]:
+        if "path" in seg:
+            info = sf.info(seg["path"])
+            if sr is None:
+                sr, ch = info.samplerate, info.channels
+            elif info.samplerate != sr or info.channels != ch:
+                raise ValueError("Übergang: Dateien mit unterschiedlicher Rate/Kanalzahl")
+            with sf.SoundFile(seg["path"]) as f:
+                f.seek(max(0, int(round(seg["offset"] * sr))))
+                parts.append(f.read(int(round(seg["length"] * sr)), dtype="float64", always_2d=True))
+        else:
+            parts.append(None)
+    for i, p in enumerate(parts):   # Lücken als Stille (Rate erst jetzt bekannt)
+        if p is None:
+            parts[i] = np.zeros((int(round(j["concat"][i]["gap"] * sr)), ch))
+    x = np.concatenate(parts)
+    sf.write(j["path"], x, sr, subtype="FLOAT")
+    j["length"] = len(x) / sr
+
+
 def main():
     cfg = json.load(open(sys.argv[1], encoding="utf-8"))
     jobs = cfg.get("jobs", [])
@@ -337,6 +367,12 @@ def main():
                 pass
 
     for j in jobs:
+        if "concat" in j:
+            try:
+                build_concat(j)
+            except Exception as e:
+                result["errors"].append("Übergang bei %.2f s: %s" % (j.get("item_pos", 0), e))
+                continue
         path = j["path"]
         rate = j.get("rate", 1.0) or 1.0
         try:
@@ -379,6 +415,11 @@ def main():
                 re_ = min(stop, pos + block + ov)
                 f.seek(rs)
                 xs = f.read(re_ - rs, dtype="float64", always_2d=True)
+                bad = ~np.isfinite(xs)
+                if bad.any():   # z. B. kaputte Float-Datei: Stellen nullen, melden, weiterprüfen
+                    result["errors"].append("%s: %d ungültige Samples (NaN/Inf) bei %.2f s" % (
+                        path, int(bad.sum()), to_tl(rs + int(np.argmax(bad.any(axis=1))))))
+                    xs = np.where(bad, 0.0, xs)
                 found = []
                 for c in range(xs.shape[1]):
                     x = xs[:, c]
